@@ -13,18 +13,6 @@ const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${H
 const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
 const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n])*`;
-const LIST_MARKERS = String.raw`(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*`;
-// CommonMark fences start on their own line (optional blockquotes, indentation, or list markers)
-// and close on a line with at least as many of the same marker; backtick info strings hold no `.
-// Quote markers are compared from the first `>`, so lines may indent them differently.
-// Space after the markers is matched only after a `>`: two adjacent `[ \t]*` backtrack quadratically.
-const AFTER_QUOTE = String.raw`(?:(?<=>)[ \t]*)?`;
-const fencedCode = (char: "`" | "~", name: string) => {
-  const bq = `${name}Bq`;
-  const info = char === "`" ? "[^`\\r\\n]*" : "[^\\r\\n]*";
-  const closer = String.raw`[ \t]*\k<${bq}>${AFTER_QUOTE}\k<${name}>${char}*(?!${char})[ \t]*\r?$`;
-  return String.raw`^[ \t]*${LIST_MARKERS}(?<${bq}>(?:>(?:[ \t]*>)*)?)(?:(?<=>)[ \t]*${LIST_MARKERS})?(?<${name}>${char}{3,}(?!${char}))${info}(?=\r?$)(?:\r?\n(?!${closer})[ \t]*\k<${bq}>[^\r\n]*)*(?:\r?\n${closer})?`;
-};
 // A code span may wrap lines but ends where its paragraph does: a blank line, heading, list item, or fence.
 const SPAN_LINE_BREAK = String.raw`\n(?![ \t>]*(?:\r?$|#{1,6}(?:[ \t]|\r?$)|(?:[-*+]|\d{1,9}[.)])[ \t]|\`{3,}[^\`\r\n]*\r?$|~{3,}))`;
 // Earlier alternatives claim text so later ones cannot match inside it: an escaped character opens
@@ -32,8 +20,6 @@ const SPAN_LINE_BREAK = String.raw`\n(?![ \t>]*(?:\r?$|#{1,6}(?:[ \t]|\r?$)|(?:[
 const THREAD_LINK_OUTSIDE_CODE = new RegExp(
   [
     String.raw`\\[!-/:-@[-\`{-~]`,
-    fencedCode("`", "bt"),
-    fencedCode("~", "tl"),
     String.raw`(?<span>(?<!\`)(?<spanTicks>\`+)(?!\`)(?:[^\n]|${SPAN_LINE_BREAK})*?(?<!\`)\k<spanTicks>(?!\`))`,
     // A labeled link's destination may be angle-bracketed, as CommonMark allows: [label](<href>).
     String.raw`\[(?<label>${LABEL})\]\((?:<(?<angleHref>${THREAD_HREF}[^\s<>]+|${HOSTED_LINK})>|(?<href>${THREAD_HREF}[^\s>)]+|${HOSTED_LINK}))\)`,
@@ -44,6 +30,275 @@ const THREAD_LINK_OUTSIDE_CODE = new RegExp(
   ].join("|"),
   "gm",
 );
+
+type ContainerLevel =
+  | { readonly kind: "quote" }
+  | { readonly kind: "list"; readonly minIndent: number };
+
+interface OpenFenceState {
+  readonly char: "`" | "~";
+  readonly length: number;
+  readonly containerDepth: number;
+}
+
+function measureLeadingSpaces(
+  line: string,
+  index: number,
+  col: number,
+  pendingSpaces: number,
+): { readonly spaces: number; readonly probe: number } {
+  let spaces = pendingSpaces;
+  let probe = index;
+  while (probe < line.length && (line[probe] === " " || line[probe] === "\t")) {
+    spaces += line[probe] === "\t" ? 4 - ((col + spaces) % 4) : 1;
+    probe += 1;
+  }
+  return { spaces, probe };
+}
+
+function parseLineContainers(
+  line: string,
+  activeStack: ReadonlyArray<ContainerLevel>,
+): {
+  readonly matched: number;
+  readonly opened: ReadonlyArray<ContainerLevel>;
+  readonly hasNewListMarker: boolean;
+  readonly isBlank: boolean;
+  readonly trailingIndent: number;
+  readonly content: string;
+} {
+  let index = 0;
+  let col = 0;
+  let pendingSpaces = 0;
+  let matched = 0;
+  let isBlank = false;
+  const opened: Array<ContainerLevel> = [];
+  let hasNewListMarker = false;
+
+  while (matched < activeStack.length) {
+    const { spaces, probe } = measureLeadingSpaces(line, index, col, pendingSpaces);
+    if (probe === line.length) {
+      isBlank = true;
+      break;
+    }
+    const level = activeStack[matched]!;
+    if (level.kind === "quote") {
+      if (spaces <= 3 && line[probe] === ">") {
+        index = probe + 1;
+        const quoteCol = col + spaces + 1;
+        if (line[index] === " ") {
+          index += 1;
+          pendingSpaces = 0;
+        } else if (line[index] === "\t") {
+          pendingSpaces = 4 - (quoteCol % 4) - 1;
+          index += 1;
+        } else {
+          pendingSpaces = 0;
+        }
+        col = 0;
+        matched += 1;
+        continue;
+      }
+      break;
+    }
+    if (spaces < level.minIndent) break;
+    let remaining = level.minIndent;
+    if (pendingSpaces > 0) {
+      const take = Math.min(pendingSpaces, remaining);
+      pendingSpaces -= take;
+      remaining -= take;
+      col += take;
+    }
+    while (remaining > 0) {
+      const step = line[index] === "\t" ? 4 - (col % 4) : 1;
+      index += 1;
+      if (step > remaining) {
+        pendingSpaces += step - remaining;
+        col += remaining;
+        remaining = 0;
+      } else {
+        col += step;
+        remaining -= step;
+      }
+    }
+    matched += 1;
+  }
+
+  while (!isBlank) {
+    const { spaces, probe } = measureLeadingSpaces(line, index, col, pendingSpaces);
+    if (probe === line.length) {
+      isBlank = opened.length === 0;
+      break;
+    }
+    if (spaces > 3) break;
+    if (line[probe] === ">") {
+      index = probe + 1;
+      const quoteCol = col + spaces + 1;
+      if (line[index] === " ") {
+        index += 1;
+        pendingSpaces = 0;
+      } else if (line[index] === "\t") {
+        pendingSpaces = 4 - (quoteCol % 4) - 1;
+        index += 1;
+      } else {
+        pendingSpaces = 0;
+      }
+      col = 0;
+      opened.push({ kind: "quote" });
+      continue;
+    }
+    const marker = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/.exec(line.slice(probe));
+    if (marker !== null) {
+      col += spaces;
+      index = probe;
+      pendingSpaces = 0;
+      const markerToken = marker[0];
+      const markerLen =
+        markerToken.endsWith(" ") || markerToken.endsWith("\t")
+          ? markerToken.length - 1
+          : markerToken.length;
+      index += markerLen;
+      const markerEndCol = col + markerLen;
+      let postSpaces = 0;
+      let afterSpaceProbe = index;
+      while (
+        afterSpaceProbe < line.length &&
+        (line[afterSpaceProbe] === " " || line[afterSpaceProbe] === "\t")
+      ) {
+        postSpaces += line[afterSpaceProbe] === "\t" ? 4 - ((markerEndCol + postSpaces) % 4) : 1;
+        afterSpaceProbe += 1;
+      }
+      let contentCol: number;
+      if (afterSpaceProbe === line.length || postSpaces >= 5) {
+        contentCol = markerEndCol + 1;
+        if (line[index] === " ") {
+          index += 1;
+          pendingSpaces = 0;
+        } else if (line[index] === "\t") {
+          pendingSpaces = 4 - (markerEndCol % 4) - 1;
+          index += 1;
+        } else {
+          pendingSpaces = 0;
+        }
+      } else {
+        contentCol = markerEndCol + Math.max(1, postSpaces);
+        index = afterSpaceProbe;
+        pendingSpaces = 0;
+      }
+      opened.push({ kind: "list", minIndent: contentCol - col });
+      col = contentCol;
+      hasNewListMarker = true;
+      continue;
+    }
+    break;
+  }
+
+  const { spaces: trailingIndent, probe: contentStart } = measureLeadingSpaces(
+    line,
+    index,
+    col,
+    pendingSpaces,
+  );
+  return {
+    matched,
+    opened,
+    hasNewListMarker,
+    isBlank,
+    trailingIndent,
+    content: line.slice(contentStart),
+  };
+}
+
+function splitMarkdownFences(
+  markdown: string,
+): ReadonlyArray<{ readonly text: string; readonly fenced: boolean }> {
+  const segments: Array<{ readonly text: string; readonly fenced: boolean }> = [];
+  let segmentStart = 0;
+  let openFence: OpenFenceState | null = null;
+  let containerStack: Array<ContainerLevel> = [];
+  let offset = 0;
+
+  while (offset <= markdown.length) {
+    const newlineIndex = markdown.indexOf("\n", offset);
+    const lineEnd = newlineIndex === -1 ? markdown.length : newlineIndex + 1;
+    const rawLine = markdown.slice(offset, newlineIndex === -1 ? markdown.length : newlineIndex);
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const parsed = parseLineContainers(line, containerStack);
+
+    if (openFence !== null) {
+      const exitsContainer = parsed.isBlank
+        ? containerStack
+            .slice(parsed.matched, openFence.containerDepth)
+            .some((level) => level.kind === "quote")
+        : parsed.matched < openFence.containerDepth;
+      if (exitsContainer) {
+        if (offset > segmentStart) {
+          segments.push({ text: markdown.slice(segmentStart, offset), fenced: true });
+          segmentStart = offset;
+        }
+        openFence = null;
+      } else {
+        const closer = new RegExp(`^${openFence.char}{${openFence.length},}[ \\t]*$`);
+        if (
+          !parsed.isBlank &&
+          !parsed.hasNewListMarker &&
+          parsed.opened.length === 0 &&
+          parsed.trailingIndent <= 3 &&
+          closer.test(parsed.content)
+        ) {
+          segments.push({ text: markdown.slice(segmentStart, lineEnd), fenced: true });
+          segmentStart = lineEnd;
+          openFence = null;
+          containerStack = containerStack.slice(0, parsed.matched);
+          if (newlineIndex === -1) break;
+          offset = lineEnd;
+          continue;
+        }
+      }
+    }
+
+    if (openFence === null) {
+      if (parsed.isBlank) {
+        const firstUnmatchedQuote = containerStack.findIndex(
+          (level, i) => i >= parsed.matched && level.kind === "quote",
+        );
+        if (firstUnmatchedQuote !== -1) {
+          containerStack = containerStack.slice(0, firstUnmatchedQuote);
+        }
+      } else {
+        containerStack = [...containerStack.slice(0, parsed.matched), ...parsed.opened];
+      }
+
+      if (!parsed.isBlank && parsed.trailingIndent <= 3) {
+        const opener = /^(`{3,}|~{3,})(.*)$/.exec(parsed.content);
+        if (opener !== null) {
+          const marker = opener[1]!;
+          const char = marker[0] as "`" | "~";
+          const info = opener[2]!;
+          if (char === "~" || !info.includes("`")) {
+            if (offset > segmentStart) {
+              segments.push({ text: markdown.slice(segmentStart, offset), fenced: false });
+              segmentStart = offset;
+            }
+            openFence = {
+              char,
+              length: marker.length,
+              containerDepth: containerStack.length,
+            };
+          }
+        }
+      }
+    }
+
+    if (newlineIndex === -1) break;
+    offset = lineEnd;
+  }
+
+  if (segmentStart < markdown.length) {
+    segments.push({ text: markdown.slice(segmentStart), fenced: openFence !== null });
+  }
+  return segments;
+}
 
 const decodeThreadId = Schema.decodeUnknownOption(ThreadId);
 const decodeEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
@@ -180,15 +435,25 @@ export function threadLinkRefs(
   messageEnvironmentId: EnvironmentId,
 ): ReadonlyArray<ScopedThreadRef> {
   const refs = new Map<string, ScopedThreadRef>();
-  // Hermes' matchAll yields matches without `groups`; exec keeps them.
-  const pattern = new RegExp(THREAD_LINK_OUTSIDE_CODE);
-  for (let match = pattern.exec(markdown); match !== null; match = pattern.exec(markdown)) {
-    const href =
-      match.groups?.angleHref ?? match.groups?.href ?? match.groups?.autolink ?? match.groups?.bare;
-    const link = href === undefined ? null : parseThreadLinkHref(href);
-    if (link === null) continue;
-    for (const ref of threadLinkCandidates(link, messageEnvironmentId)) {
-      refs.set(`${ref.environmentId}/${ref.threadId}`, ref);
+  for (const segment of splitMarkdownFences(markdown)) {
+    if (segment.fenced) continue;
+    // Hermes' matchAll yields matches without `groups`; exec keeps them.
+    const pattern = new RegExp(THREAD_LINK_OUTSIDE_CODE);
+    for (
+      let match = pattern.exec(segment.text);
+      match !== null;
+      match = pattern.exec(segment.text)
+    ) {
+      const href =
+        match.groups?.angleHref ??
+        match.groups?.href ??
+        match.groups?.autolink ??
+        match.groups?.bare;
+      const link = href === undefined ? null : parseThreadLinkHref(href);
+      if (link === null) continue;
+      for (const ref of threadLinkCandidates(link, messageEnvironmentId)) {
+        refs.set(`${ref.environmentId}/${ref.threadId}`, ref);
+      }
     }
   }
   return [...refs.values()];
@@ -200,12 +465,18 @@ export function replaceThreadLinks(
   replace: (link: ThreadLink, label: string | undefined) => string | undefined,
 ): string {
   if (!hasThreadLinks(markdown)) return markdown;
-  return markdown.replace(THREAD_LINK_OUTSIDE_CODE, (source, ...args) => {
-    const groups = args.at(-1) as Partial<
-      Record<"angleHref" | "href" | "autolink" | "bare" | "label", string>
-    >;
-    const href = groups.angleHref ?? groups.href ?? groups.autolink ?? groups.bare;
-    const link = href === undefined ? null : parseThreadLinkHref(href);
-    return (link && replace(link, groups.label)) ?? source;
-  });
+  return splitMarkdownFences(markdown)
+    .map((segment) =>
+      segment.fenced
+        ? segment.text
+        : segment.text.replace(THREAD_LINK_OUTSIDE_CODE, (source, ...args) => {
+            const groups = args.at(-1) as Partial<
+              Record<"angleHref" | "href" | "autolink" | "bare" | "label", string>
+            >;
+            const href = groups.angleHref ?? groups.href ?? groups.autolink ?? groups.bare;
+            const link = href === undefined ? null : parseThreadLinkHref(href);
+            return (link && replace(link, groups.label)) ?? source;
+          }),
+    )
+    .join("");
 }

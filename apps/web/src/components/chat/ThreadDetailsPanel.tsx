@@ -37,6 +37,9 @@ import {
   ThreadDetailsUsage,
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
+import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
+import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -100,6 +103,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
   backgroundWork: ThreadBackgroundWork;
+  taskList: TaskListPlan | null;
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -335,6 +339,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
 
               {visible.context && props.usage.contextWindow ? (
                 <ThreadDetailsContext usage={props.usage.contextWindow} />
+              ) : null}
+
+              {visible.machineLoad ? (
+                <ThreadDetailsMachineLoad environmentId={props.environmentId} />
+              ) : null}
+
+              {/* Every density: the composer hides its task checklist while the inline card shows tasks. */}
+              {!props.draftId && visible.tasks && props.taskList ? (
+                <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
               ) : null}
 
               {/* Every density: the timeline hides its background work while this card shows it. */}

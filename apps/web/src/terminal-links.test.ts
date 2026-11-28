@@ -204,6 +204,8 @@ describe("extractTerminalLinks", () => {
       "/app/src/Program.cs(12,5)",
       "/app/src/Program.cs:12:5",
     ],
+    ["src/Program.cs(3,10): error CS1002: x", "src/Program.cs(3,10)", "src/Program.cs:3:10"],
+    ["src/Main.cpp(42): warning C4100: x", "src/Main.cpp(42)", "src/Main.cpp:42"],
     [
       String.raw`C:\app\UnitTest1.cs(12): error VSTEST1: Assert.True() Failure`,
       String.raw`C:\app\UnitTest1.cs(12)`,
@@ -389,12 +391,19 @@ describe("resolvePathLinkTarget", () => {
   });
 
   it.each([
-    [String.raw`PS C:\dev\folder (42,7)> `, String.raw`C:\dev\folder (42,7)`],
-    ["/tmp/report(42,7)", "/tmp/report(42,7)"],
-    ["src/Program.cs(3,10): error CS1002: x", "/repo/src/Program.cs"],
-  ])("preserves existing path targets in %s", (line, target) => {
+    [String.raw`PS C:\dev\folder (42,7)> `, String.raw`C:\dev\folder (42,7)`, undefined],
+    ["/tmp/report(42,7)", "/tmp/report(42,7)", undefined],
+    [
+      "src/Program.cs(3,10): error CS1002: x",
+      "/repo/src/Program.cs(3,10)",
+      "/repo/src/Program.cs:3:10",
+    ],
+  ] as const)("preserves existing path targets in %s", (line, target, fallbackTarget) => {
     const [link] = extractTerminalLinks(line);
     expect(resolveTerminalLinkTarget(link?.text ?? "", "/repo")).toBe(target);
+    if (fallbackTarget !== undefined) {
+      expect(resolveTerminalLinkTarget(link?.fallback?.text ?? "", "/repo")).toBe(fallbackTarget);
+    }
   });
 
   // regression: #36005 OSC 8 file URIs were joined onto the cwd as relative paths

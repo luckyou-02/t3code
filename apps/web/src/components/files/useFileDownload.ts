@@ -11,18 +11,49 @@ import { useAtomQueryRunner } from "~/state/use-atom-query-runner";
 
 import { toastManager } from "../ui/toast";
 
+const BROWSER_DOWNLOAD_FRAME_CLEANUP_MS = 60_000;
+let nextDownloadFrameId = 0;
+
 function triggerBrowserDownload(url: string, fileName: string) {
+  const frameName = `t3-download-${++nextDownloadFrameId}`;
+  const frame = document.createElement("iframe");
+  frame.name = frameName;
+  frame.setAttribute("sandbox", "allow-downloads");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  frame.style.display = "none";
+  document.body.append(frame);
+  const timer = setTimeout(() => frame.remove(), BROWSER_DOWNLOAD_FRAME_CLEANUP_MS);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = fileName;
-  anchor.rel = "noopener";
+  anchor.target = frameName;
   anchor.style.display = "none";
   document.body.append(anchor);
   try {
     anchor.click();
+  } catch (cause) {
+    clearTimeout(timer);
+    frame.remove();
+    throw cause;
   } finally {
     anchor.remove();
   }
+}
+
+export async function downloadAssetUrl(
+  url: string,
+  fileName: string,
+  unavailableMessage: string,
+): Promise<void> {
+  const desktopDownload =
+    typeof window === "undefined" ? undefined : window.desktopBridge?.downloadUrl;
+  if (desktopDownload) {
+    const started = await desktopDownload(url);
+    if (!started) throw new Error(unavailableMessage);
+    return;
+  }
+  triggerBrowserDownload(url, fileName);
 }
 
 export function useFileDownload(environmentId: EnvironmentId | null) {
@@ -45,14 +76,11 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (!url) throw new Error(gt("The file could not be loaded. Try again."));
-      const desktopDownload =
-        typeof window === "undefined" ? undefined : window.desktopBridge?.downloadUrl;
-      if (desktopDownload) {
-        const started = await desktopDownload(url);
-        if (!started) throw new Error(gt("The file could not be loaded. Try again."));
-        return;
-      }
-      triggerBrowserDownload(url, path.split(/[\\/]/).at(-1) || path);
+      await downloadAssetUrl(
+        url,
+        path.split(/[\\/]/).at(-1) || path,
+        gt("The file could not be loaded. Try again."),
+      );
     })().catch((cause: unknown) =>
       toastManager.add({
         type: "error",

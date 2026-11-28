@@ -101,6 +101,7 @@ it("stops a lone task through Stop all when its provider cannot stop one task", 
   expect(page.getByRole("button", { name: "Stop all" }).elements()).toHaveLength(0);
   await page.getByRole("button", { name: "Stop sleep 600" }).click();
   expect(onStopAll).toHaveBeenCalledOnce();
+  expect(onStopAll).toHaveBeenCalledWith(["shell"]);
   expect(stopTask).not.toHaveBeenCalled();
 });
 

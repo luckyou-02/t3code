@@ -353,6 +353,44 @@ describe("AssetAccess", () => {
           expect(yield* resolveAsset(token, name)).toBeNull();
         }
       }
+      if (symlinksSupported) {
+        const target = path.join(root, "2026-11.csv");
+        const link = path.join(root, "latest.csv");
+        yield* fs.writeFileString(target, "csv bytes");
+        yield* fs.symlink(target, link);
+        for (const resource of [
+          {
+            _tag: "media-file" as const,
+            threadId: ThreadId.make("thread-1"),
+            path: link,
+            disposition: "attachment" as const,
+          },
+          {
+            _tag: "draft-workspace-file" as const,
+            cwd: root,
+            path: "latest.csv",
+            disposition: "attachment" as const,
+          },
+        ]) {
+          const issued = yield* issueAssetUrl({ resource, workspaceRoot: root });
+          expect(issued.relativeUrl).toMatch(/\/latest\.csv$/);
+          const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const separator = suffix.indexOf("/");
+          const resolved = yield* resolveAsset(
+            suffix.slice(0, separator),
+            suffix.slice(separator + 1),
+          );
+          expect(resolved).toMatchObject({
+            kind: "file",
+            path: yield* fs.realPath(target),
+            download: true,
+            fileName: "latest.csv",
+          });
+          if (resolved?.kind !== "file") throw new Error("Expected a downloadable symlink file");
+          const response = HttpServerResponse.toWeb(yield* assetFileResponse(resolved));
+          expect(response.headers.get("content-disposition")).toContain('filename="latest.csv"');
+        }
+      }
       const directoryError = yield* issueAssetUrl({
         resource: {
           _tag: "media-file",

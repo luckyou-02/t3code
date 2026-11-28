@@ -1563,6 +1563,27 @@ it.each([
   expect(status()).toContain(label);
 });
 
+it("renders GBK text above 1 MB via LargeTextViewer without UTF-8 decode failure", async () => {
+  const padding = new Uint8Array(1024 * 1024).fill(0x61); // 'a'
+  const gbk = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4, 0x0a]); // "中文\n"
+  const bytes = new Uint8Array(gbk.length + padding.length);
+  bytes.set(gbk, 0);
+  bytes.set(padding, gbk.length);
+  const file = new Blob([bytes], { type: "text/plain" });
+  const src = URL.createObjectURL(file);
+  try {
+    await using screen = await render(
+      <LargeTextViewer name="gbk-large.txt" src={src} sizeBytes={file.size} delimiter={null} />,
+    );
+    await vi.waitFor(() => expect(screen.container.textContent).toContain("中文"), {
+      timeout: 10_000,
+    });
+    expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+});
+
 it.each(["archive", "sqlite"] as const)(
   "reauthorizes and retries a failed %s attachment",
   async (kind) => {
@@ -2312,4 +2333,94 @@ it.each([
   await expect(factory.fetch({ kind, filename: "missing" })).rejects.toThrow(
     `Unsupported PDF ${directory} asset.`,
   );
+});
+
+it("streams Save file via hidden sandboxed iframe on web and desktopBridge.downloadUrl without fetch", async () => {
+  const { WorkspaceBrowserPreview } = await import("./FilePreviewPanel");
+  const realFetch = globalThis.fetch;
+  const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).startsWith("blob:") ? realFetch(input, init) : new Response("unexpected"),
+  );
+  using _fetch = stubGlobal("fetch", fetchSpy);
+  refresh.mockReset().mockResolvedValue("https://host.example/api/assets/tok/archive.bin");
+
+  let clicked: {
+    href: string;
+    download: string;
+    target: string;
+    rel: string;
+    sandbox: string | null;
+  } | null = null;
+  using _anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    const frame = document.querySelector<HTMLIFrameElement>(`iframe[name="${this.target}"]`);
+    clicked = {
+      href: this.href,
+      download: this.download,
+      target: this.target,
+      rel: this.rel,
+      sandbox: frame?.getAttribute("sandbox") ?? null,
+    };
+  });
+
+  await using attachmentScreen = await render(
+    <AttachmentFilePreview
+      name="archive.bin"
+      mimeType="application/octet-stream"
+      sizeBytes={1024}
+      asset={{ environmentId: EnvironmentId.make("test"), attachmentId: "att-save" }}
+    />,
+  );
+  await page.getByRole("button", { name: "Save file" }).click();
+  await vi.waitFor(() => expect(clicked).not.toBeNull());
+  expect(clicked).toEqual({
+    href: "https://host.example/api/assets/tok/archive.bin",
+    download: "archive.bin",
+    target: expect.stringMatching(/^t3-download-/),
+    rel: "",
+    sandbox: "allow-downloads",
+  });
+  await attachmentScreen.unmount();
+
+  refresh.mockReset().mockResolvedValue("https://host.example/api/assets/tok/planning.pdf");
+
+  using _nativePdf = vi.spyOn(navigator, "pdfViewerEnabled", "get").mockReturnValue(false);
+  const pdfBlobUrl = URL.createObjectURL(new Blob(["%PDF-1.4"], { type: "application/pdf" }));
+  assetUrlState.mockReturnValue({
+    _tag: "Success",
+    url: pdfBlobUrl,
+    expiresAt: Date.now() + 3_600_000,
+  });
+  const downloadUrl = vi.fn(async () => true);
+  const previousBridge = window.desktopBridge;
+  window.desktopBridge = { downloadUrl } as never;
+  try {
+    await using _pdfScreen = await render(
+      <WorkspaceBrowserPreview
+        environmentId={EnvironmentId.make("test")}
+        threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+        draft={false}
+        absolutePath="/repo/planning.pdf"
+        workspaceRoot="/repo"
+        title="planning.pdf"
+        workspaceMutationId={null}
+      />,
+    );
+    await expect.element(page.getByRole("button", { name: "Save file" })).toBeInTheDocument();
+    await page.getByRole("button", { name: "Save file" }).click();
+    await vi.waitFor(() =>
+      expect(downloadUrl).toHaveBeenCalledWith("https://host.example/api/assets/tok/planning.pdf"),
+    );
+    expect(
+      fetchSpy.mock.calls.some(([url]) => String(url).startsWith("https://host.example/")),
+    ).toBe(false);
+  } finally {
+    if (previousBridge === undefined) {
+      delete window.desktopBridge;
+    } else {
+      window.desktopBridge = previousBridge;
+    }
+    URL.revokeObjectURL(pdfBlobUrl);
+  }
 });

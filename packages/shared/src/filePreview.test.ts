@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   filePreviewKind,
   decodeFilePreviewText,
+  detectFilePreviewEncoding,
   FILE_TEXT_PREVIEW_MAX_BYTES,
   hostPreviewMimeTypeFromExtension,
   isWorkspaceFontPreviewPath,
@@ -200,15 +201,20 @@ describe("attachment preview classification", () => {
       0x2f, 0x2f, 0x20, 0xd6, 0xd0, 0xce, 0xc4, 0xd7, 0xa2, 0xca, 0xcd, 0x0a, 0x69, 0x6e, 0x74,
       0x20, 0x61, 0x20, 0x3d, 0x20, 0x31, 0x3b, 0x0a,
     ]);
+    expect(detectFilePreviewEncoding(gbk)).toBe("gb18030");
     expect(decodeFilePreviewText(gbk)).toEqual({
       text: "// 中文注释\nint a = 1;\n",
       truncated: false,
     });
   });
   it("still prefers UTF-8 when the bytes are valid UTF-8", () => {
-    expect(decodeFilePreviewText(new TextEncoder().encode("// 中文注释\n")).text).toBe(
-      "// 中文注释\n",
-    );
+    const utf8 = new TextEncoder().encode("// 中文注释\n");
+    expect(detectFilePreviewEncoding(utf8)).toBe("utf-8");
+    expect(decodeFilePreviewText(utf8).text).toBe("// 中文注释\n");
+  });
+  it("handles split multi-byte characters and invalid bytes during encoding detection", () => {
+    expect(detectFilePreviewEncoding(new Uint8Array([0xd6, 0xd0, 0xce]), true)).toBe("gb18030");
+    expect(detectFilePreviewEncoding(new Uint8Array([0xff]), false)).toBeNull();
   });
   it("drops a GBK character split by the preview boundary", () => {
     const bytes = new Uint8Array(FILE_TEXT_PREVIEW_MAX_BYTES + 1).fill(0x61);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  capToolOutputImageData,
   compactDynamicToolOutput,
   compactT3McpToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
@@ -273,5 +274,32 @@ describe("toolOutputImages", () => {
   it("stops after the first few images", () => {
     const images = toolOutputImages(Array.from({ length: 10_000 }, () => mcpImage));
     expect(images).toHaveLength(MAX_TOOL_OUTPUT_IMAGES);
+  });
+
+  it("caps retained image payloads to MAX_TOOL_OUTPUT_IMAGES while preserving text blocks", () => {
+    const nineImages = Array.from({ length: MAX_TOOL_OUTPUT_IMAGES + 1 }, (_, index) => ({
+      type: "image",
+      mimeType: "image/png",
+      data: `DATA-${index}`,
+    }));
+    const capped = capToolOutputImageData({ content: [text, ...nineImages, text] }) as {
+      content: ReadonlyArray<unknown>;
+    };
+    expect(capped.content).toHaveLength(MAX_TOOL_OUTPUT_IMAGES + 3);
+    expect(capped.content[0]).toEqual(text);
+    expect(capped.content.at(-1)).toEqual(text);
+    expect(toolOutputImages(capped)).toHaveLength(MAX_TOOL_OUTPUT_IMAGES);
+    expect(capped.content[MAX_TOOL_OUTPUT_IMAGES]).toEqual({
+      type: "image",
+      mimeType: "image/png",
+      data: `DATA-${MAX_TOOL_OUTPUT_IMAGES - 1}`,
+    });
+    expect(capped.content[MAX_TOOL_OUTPUT_IMAGES + 1]).toEqual({
+      type: "image",
+      mimeType: "image/png",
+    });
+    expect(capToolOutputImageData({ content: [text, mcpImage] })).toEqual({
+      content: [text, mcpImage],
+    });
   });
 });

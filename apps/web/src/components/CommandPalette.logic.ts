@@ -32,6 +32,7 @@ import {
 } from "@t3tools/contracts";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+import { isWindowsPlatform } from "../lib/utils";
 import { type ReactNode } from "react";
 import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
@@ -949,4 +950,21 @@ export function newThreadNoProjectIndex(
   }
   const pinnedCount = projects.filter((entry) => entry.pinned).length;
   return Math.min(pinnedCount + 1, projects.length);
+}
+
+export function canUseNativeWindowsFolderPicker(input: {
+  readonly environmentId: EnvironmentId;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly hostEnvironmentId: string | null;
+  readonly platformOs: string | undefined;
+  readonly hasDesktopBridge: boolean;
+}): boolean {
+  if (!input.hasDesktopBridge) return false;
+  if (
+    input.environmentId !== input.primaryEnvironmentId &&
+    input.environmentId !== input.hostEnvironmentId
+  ) {
+    return false;
+  }
+  return isWindowsPlatform(getEnvironmentBrowsePlatform(input.platformOs));
 }

@@ -58,7 +58,7 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   BugIcon,
@@ -140,6 +140,8 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../state/environments";
+import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { canUseNativeWindowsFolderPicker } from "./CommandPalette.logic";
 import {
   useAnyEnvironmentHiding,
   useHiddenThreadKeys,
@@ -434,6 +436,7 @@ function OpenCommandPaletteDialog(props: {
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
@@ -499,6 +502,7 @@ function OpenCommandPaletteDialog(props: {
   const { environments } = useEnvironments();
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
@@ -1044,11 +1048,14 @@ function OpenCommandPaletteDialog(props: {
   // The system dialog only sees this machine's Windows filesystem; WSL, remote and web-only
   // environments keep the in-palette browser.
   const canPickWindowsFolderNatively = (environmentId: EnvironmentId): boolean => {
-    if (environmentId !== primaryEnvironmentId || window.desktopBridge === undefined) return false;
     const environment = environments.find((candidate) => candidate.environmentId === environmentId);
-    return isWindowsPlatform(
-      getEnvironmentBrowsePlatform(environment?.serverConfig?.environment.platform.os),
-    );
+    return canUseNativeWindowsFolderPicker({
+      environmentId,
+      primaryEnvironmentId,
+      hostEnvironmentId,
+      platformOs: environment?.serverConfig?.environment.platform.os,
+      hasDesktopBridge: window.desktopBridge !== undefined,
+    });
   };
 
   const addProjectFromNativeFolderPicker = async (environmentId: EnvironmentId): Promise<void> => {
@@ -2037,6 +2044,7 @@ function OpenCommandPaletteDialog(props: {
       );
       return;
     }
+    const pathnameAtSubmit = router.latestLocation.pathname;
     const projectId = newProjectId();
     const createResult = await createProject({
       environmentId: input.environmentId,
@@ -2059,6 +2067,11 @@ function OpenCommandPaletteDialog(props: {
           }),
         );
       }
+      return;
+    }
+
+    if (router.latestLocation.pathname !== pathnameAtSubmit) {
+      setOpen(false);
       return;
     }
 
@@ -2111,14 +2124,22 @@ function OpenCommandPaletteDialog(props: {
     if (newProjectFlow === null || !canSubmitNewProject || newProjectSubmittingRef.current) {
       return;
     }
+    const pathnameAtSubmit = router.latestLocation.pathname;
     newProjectSubmittingRef.current = true;
     setIsCreatingNewProject(true);
     const created = await settlePromise(() =>
-      createNewProject({
-        environmentId: newProjectFlow.environmentId,
-        name: newProjectName,
-        publishTo: newProjectPublishes ? newProjectPublishTarget : null,
-      }),
+      createNewProject(
+        {
+          environmentId: newProjectFlow.environmentId,
+          name: newProjectName,
+          publishTo: newProjectPublishes ? newProjectPublishTarget : null,
+        },
+        async (projectRef) => {
+          if (router.latestLocation.pathname === pathnameAtSubmit) {
+            await handleNewThread(projectRef);
+          }
+        },
+      ),
     );
     newProjectSubmittingRef.current = false;
     setIsCreatingNewProject(false);
@@ -2294,6 +2315,7 @@ function OpenCommandPaletteDialog(props: {
       return;
     }
 
+    const pathnameAtSubmit = router.latestLocation.pathname;
     setIsRemoteProjectCloning(true);
     const startResult = await startProjectClone({
       environmentId: addProjectCloneFlow.environmentId,
@@ -2328,6 +2350,7 @@ function OpenCommandPaletteDialog(props: {
       startResult.value.projectId,
     );
     await waitForProject(projectRef, 3_000).catch(() => null);
+    if (router.latestLocation.pathname !== pathnameAtSubmit) return;
     const navigationResult = await settlePromise(() => handleNewThread(projectRef));
     if (navigationResult._tag === "Failure") {
       const error = squashAtomCommandFailure(navigationResult);

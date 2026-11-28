@@ -30,7 +30,7 @@ export interface ThreadBackgroundWork {
   readonly turnItems: ThreadStructure["turnItems"];
   readonly stopAllDisabled: boolean;
   readonly stoppingAll: boolean;
-  readonly onStopAll: () => Promise<void>;
+  readonly onStopAll: (taskIds?: ReadonlyArray<string>) => Promise<void>;
   readonly onOpenThread: (threadId: ThreadId) => void;
 }
 
@@ -203,7 +203,9 @@ export function ThreadBackgroundTasksPanel(props: {
                           tone="destructive"
                           aria-label={gt("Stop {label}", { label: presented.label })}
                           disabled={stopping || stoppingTaskId !== null}
-                          onClick={() => void (stopsAlone ? stop(task.taskId) : work.onStopAll())}
+                          onClick={() =>
+                            void (stopsAlone ? stop(task.taskId) : work.onStopAll([task.taskId]))
+                          }
                         />
                       }
                     >

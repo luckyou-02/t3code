@@ -170,15 +170,29 @@ export function officePreviewKind(file: {
 // GB18030 (a superset of GBK) covers Chinese sources that are not UTF-8. Hermes lacks it, so mobile
 // installs a TextDecoder polyfill; any other runtime without it keeps the UTF-8-only error.
 const FILE_PREVIEW_ENCODINGS = ["utf-8", "gb18030"] as const;
+export type FilePreviewEncoding = (typeof FILE_PREVIEW_ENCODINGS)[number];
 
-function decodeBoundedText(bounded: Uint8Array, truncated: boolean) {
+function decodeWithDetectedEncoding(
+  bytes: Uint8Array,
+  truncated: boolean,
+): { readonly encoding: FilePreviewEncoding; readonly text: string } | null {
   for (const encoding of FILE_PREVIEW_ENCODINGS) {
     try {
       // `stream` drops a multi-byte character the byte cap cut in half instead of failing on it.
-      return new TextDecoder(encoding, { fatal: true }).decode(bounded, { stream: truncated });
+      return {
+        encoding,
+        text: new TextDecoder(encoding, { fatal: true }).decode(bytes, { stream: truncated }),
+      };
     } catch {}
   }
   return null;
+}
+
+export function detectFilePreviewEncoding(
+  bytes: Uint8Array,
+  truncated = false,
+): FilePreviewEncoding | null {
+  return decodeWithDetectedEncoding(bytes, truncated)?.encoding ?? null;
 }
 
 export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
@@ -186,10 +200,10 @@ export function decodeFilePreviewText(bytes: Uint8Array, truncated = false) {
   if (bounded.some((byte) => byte === 0))
     throw new Error("This file contains binary data and cannot be shown as text.");
   const isTruncated = truncated || bytes.length > bounded.length;
-  const text = decodeBoundedText(bounded, isTruncated);
-  if (text === null)
+  const decoded = decodeWithDetectedEncoding(bounded, isTruncated);
+  if (decoded === null)
     throw new Error("This file is not UTF-8 text. Open it in another app to view its contents.");
-  return { text, truncated: isTruncated };
+  return { text: decoded.text, truncated: isTruncated };
 }
 
 export const WORKSPACE_BROWSER_PREVIEW_EXTENSIONS = [".htm", ".html", ".pdf"] as const;

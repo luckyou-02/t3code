@@ -6,12 +6,24 @@ export function formatDiagnosticsDuration(value: number): string {
   return `${(value / 1_000).toFixed(value >= 10_000 ? 1 : 2).replace(/\.0+$/, "")} s`;
 }
 
+const UNQUOTED_WINDOWS_EXECUTABLE_PATTERN =
+  /^(?:[A-Za-z]:[\\/]|\\\\)[^\r\n]*?\.(?:exe|cmd|bat|com)(?=\s|$)/i;
+
 export function formatProcessName(command: string): string {
-  const firstToken = command.trim().split(/\s+/)[0];
-  if (!firstToken) return command;
-  const normalized = firstToken.replace(/^['"]|['"]$/g, "");
-  const segments = normalized.split(/[\\/]/).filter(Boolean);
-  return segments.at(-1) ?? normalized;
+  const trimmed = command.trim();
+  if (!trimmed) return command;
+  let executable = "";
+  const quote = trimmed[0];
+  if (quote === '"' || quote === "'") {
+    const closeIndex = trimmed.indexOf(quote, 1);
+    executable = closeIndex > 0 ? trimmed.slice(1, closeIndex) : trimmed.slice(1);
+  } else {
+    executable =
+      UNQUOTED_WINDOWS_EXECUTABLE_PATTERN.exec(trimmed)?.[0] ?? trimmed.split(/\s+/)[0] ?? "";
+  }
+  if (!executable) return command;
+  const segments = executable.split(/[\\/]/).filter(Boolean);
+  return segments.at(-1) ?? executable;
 }
 
 export function formatShortProcessName(command: string): string {

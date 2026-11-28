@@ -748,10 +748,19 @@ describe("Antigravity tool results", () => {
         toolCallId: "shot-content-only",
         status: "completed",
         content: [
+          { type: "content", content: { type: "text", text: "before screenshot" } },
           { type: "content", content: { type: "image", mimeType: "image/png", data: png } },
+          { type: "content", content: { type: "text", text: "after screenshot" } },
         ],
       },
     } satisfies EffectAcpSchema.SessionNotification);
+    expect(parseToolUpdate(contentOnly).toolCall.data.rawOutput).toEqual({
+      content: [
+        { type: "text", text: "before screenshot" },
+        { type: "image", mimeType: "image/png", data: png },
+        { type: "text", text: "after screenshot" },
+      ],
+    });
     expect(toolOutputImages(parseToolUpdate(contentOnly).toolCall.data.rawOutput)).toEqual([
       { mimeType: "image/png", data: png },
     ]);

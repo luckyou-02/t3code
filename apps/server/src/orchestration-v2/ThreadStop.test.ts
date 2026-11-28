@@ -2455,3 +2455,131 @@ it.effect(
       );
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "rejects thread.stop when expectedRunId or expectedBackgroundTaskIds is stale and stops when matching",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("thread:stop-expected-background-work");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:expected-bg"),
+        threadId,
+        projectId: ProjectId.make("project:thread-stop"),
+        title: "Expected background stop",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* send(threadId, "first", "start_immediately");
+      const run1 = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const now = yield* DateTime.now;
+      const providerThreadId =
+        run1.providerThreadId ?? ProviderThreadId.make("provider-thread:expected-bg");
+      yield* projections.apply({
+        id: EventId.make("event:expected-bg:run1-completed"),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...run1,
+          providerThreadId,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+      const makeCommandItem = (suffix: string, ordinal: number) => ({
+        id: TurnItemId.make(`item:expected-bg:${suffix}`),
+        threadId,
+        runId: run1.id,
+        nodeId: run1.rootNodeId!,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: { driver: adapter.driver, nativeId: suffix, strength: "strong" as const },
+        parentItemId: null,
+        ordinal,
+        status: "running" as const,
+        title: suffix,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "command_execution" as const,
+        input: suffix,
+      });
+      yield* projections.apply({
+        id: EventId.make("event:expected-bg:task-a"),
+        type: "turn-item.updated",
+        threadId,
+        runId: run1.id,
+        occurredAt: now,
+        payload: makeCommandItem("task-a", 1),
+      });
+      yield* projections.apply({
+        id: EventId.make("event:expected-bg:task-b"),
+        type: "turn-item.updated",
+        threadId,
+        runId: run1.id,
+        occurredAt: now,
+        payload: makeCommandItem("task-b", 2),
+      });
+
+      const missingTaskError = yield* orchestrator
+        .dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-expected-bg:missing-task"),
+          threadId,
+          expectedRunId: run1.id,
+          expectedBackgroundTaskIds: ["task-a"],
+        })
+        .pipe(Effect.flip);
+      assert.equal(missingTaskError._tag, "OrchestratorDispatchError");
+      assert.deepEqual(
+        ((yield* projections.getThreadShell(threadId))?.pendingBackgroundTasks ?? []).map(
+          (task) => task.taskId,
+        ),
+        ["task-a", "task-b"],
+      );
+
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop-expected-bg:matching"),
+        threadId,
+        expectedRunId: run1.id,
+        expectedBackgroundTaskIds: ["task-a", "task-b"],
+      });
+      assert.isTrue((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
+
+      yield* send(threadId, "newer", "start_immediately");
+      const run2 = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+      assert.notEqual(run2.id, run1.id);
+
+      const staleRunError = yield* orchestrator
+        .dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-expected-bg:stale-run"),
+          threadId,
+          expectedRunId: run1.id,
+          expectedBackgroundTaskIds: ["task-a", "task-b"],
+        })
+        .pipe(Effect.flip);
+      assert.equal(staleRunError._tag, "OrchestratorDispatchError");
+
+      const activeRunWithoutExpectedId = yield* orchestrator
+        .dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stop-expected-bg:missing-run-id"),
+          threadId,
+          expectedBackgroundTaskIds: ["task-a", "task-b"],
+        })
+        .pipe(Effect.flip);
+      assert.equal(activeRunWithoutExpectedId._tag, "OrchestratorDispatchError");
+      assert.isFalse((yield* projections.getThreadShell(threadId))?.latestRunStopRequested);
+    }).pipe(Effect.provide(layerTest)),
+);

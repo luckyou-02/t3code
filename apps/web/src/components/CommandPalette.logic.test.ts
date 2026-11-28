@@ -14,6 +14,7 @@ import {
   resolveAddProjectEntry,
   createCommandPaletteSearchState,
   reduceCommandPaletteSearchState,
+  canUseNativeWindowsFolderPicker,
   type CommandPaletteUiState,
 } from "./CommandPalette.logic";
 
@@ -979,5 +980,59 @@ describe("newThreadNoProjectIndex", () => {
   it("keeps a pinned or current scratch project in its own place", () => {
     expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
     expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
+  });
+});
+
+describe("canUseNativeWindowsFolderPicker", () => {
+  const primary = EnvironmentId.make("primary");
+  const service = EnvironmentId.make("service");
+  const remote = EnvironmentId.make("remote");
+
+  it("allows primary and local host background service Windows environments on desktop", () => {
+    expect(
+      canUseNativeWindowsFolderPicker({
+        environmentId: primary,
+        primaryEnvironmentId: primary,
+        hostEnvironmentId: null,
+        platformOs: "win32",
+        hasDesktopBridge: true,
+      }),
+    ).toBe(true);
+    expect(
+      canUseNativeWindowsFolderPicker({
+        environmentId: service,
+        primaryEnvironmentId: null,
+        hostEnvironmentId: "service",
+        platformOs: "win32",
+        hasDesktopBridge: true,
+      }),
+    ).toBe(true);
+    expect(
+      canUseNativeWindowsFolderPicker({
+        environmentId: service,
+        primaryEnvironmentId: null,
+        hostEnvironmentId: "service",
+        platformOs: "linux",
+        hasDesktopBridge: true,
+      }),
+    ).toBe(false);
+    expect(
+      canUseNativeWindowsFolderPicker({
+        environmentId: remote,
+        primaryEnvironmentId: null,
+        hostEnvironmentId: "service",
+        platformOs: "win32",
+        hasDesktopBridge: true,
+      }),
+    ).toBe(false);
+    expect(
+      canUseNativeWindowsFolderPicker({
+        environmentId: service,
+        primaryEnvironmentId: null,
+        hostEnvironmentId: "service",
+        platformOs: "win32",
+        hasDesktopBridge: false,
+      }),
+    ).toBe(false);
   });
 });

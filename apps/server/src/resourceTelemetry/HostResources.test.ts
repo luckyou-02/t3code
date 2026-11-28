@@ -1,15 +1,20 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mock the native free-space query.
+import * as NodeFSP from "node:fs/promises";
 import type * as NodeOS from "node:os";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import { ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import { ServerConfig } from "../config.ts";
 import * as HostResources from "./HostResources.ts";
 
 // An 8-CPU host; every cpus() call advances each CPU by 100 ms at `host.busy` utilization.
@@ -18,6 +23,7 @@ vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeOS>();
   return {
     ...actual,
+    homedir: () => "/test-home",
     totalmem: () => 4 * 1024 ** 3,
     cpus: () => {
       const elapsed = 100 * host.reads++;
@@ -32,6 +38,7 @@ vi.mock("node:os", async (importOriginal) => {
     },
   };
 });
+vi.mock("node:fs/promises", { spy: true });
 const setup = (busy = 0) => {
   host.busy = busy;
   host.reads = 0;
@@ -92,6 +99,53 @@ const read = Effect.gen(function* () {
 });
 
 describe("HostResources.layer", () => {
+  it.effect.each([false, true])("samples the disk with ServerConfig present: %s", (configured) =>
+    Effect.gen(function* () {
+      setup();
+      using statfs = vi.spyOn(NodeFSP, "statfs").mockResolvedValue({
+        type: 0,
+        bsize: 4096,
+        blocks: 1000,
+        bfree: 600,
+        bavail: 500,
+        files: 0,
+        ffree: 0,
+      });
+
+      const snapshot = yield* read;
+
+      const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
+      assert.strictEqual(config !== undefined, configured);
+      assert.deepEqual(statfs.mock.calls, [[config?.stateDir ?? "/test-home"]]);
+      assert.strictEqual(snapshot.diskFreeBytes, 500 * 4096);
+      assert.strictEqual(snapshot.diskTotalBytes, 1000 * 4096);
+    }).pipe(
+      Effect.provide(
+        configured
+          ? linuxHost(unlimitedCgroup).pipe(
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), { prefix: "t3-host-resources-" }).pipe(
+                  Layer.provide(NodeServices.layer),
+                ),
+              ),
+            )
+          : linuxHost(unlimitedCgroup),
+      ),
+    ),
+  );
+
+  it.effect("omits disk usage if the filesystem cannot be sampled", () =>
+    Effect.gen(function* () {
+      setup();
+      using _statfs = vi.spyOn(NodeFSP, "statfs").mockRejectedValue(new Error("unavailable"));
+
+      const snapshot = yield* read;
+
+      assert.notProperty(snapshot, "diskFreeBytes");
+      assert.notProperty(snapshot, "diskTotalBytes");
+    }).pipe(Effect.provide(linuxHost(unlimitedCgroup))),
+  );
+
   it.effect("reports the CPU quota and usage of the server's cgroup", () =>
     Effect.gen(function* () {
       setup();

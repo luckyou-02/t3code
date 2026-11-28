@@ -216,6 +216,8 @@ export interface InterruptThreadTurnInput extends ThreadCommandInput {
   readonly runId?: RunId;
   readonly subagentId?: NodeId;
   readonly turnId?: string;
+  readonly expectedRunId?: RunId;
+  readonly expectedBackgroundTaskIds?: ReadonlyArray<string>;
 }
 
 export interface RespondToThreadApprovalInput extends ThreadCommandInput {
@@ -898,9 +900,9 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
       });
     }
   }
+  const isParentTarget = threadId === input.threadId;
   // A run named by the caller belongs to the parent, not the rerouted child.
-  let runId =
-    threadId === input.threadId ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
+  let runId = isParentTarget ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
   if (runId === undefined) {
     const config = yield* getInitialServerConfig();
     if (config.environment.capabilities.threadStop === true) {
@@ -909,8 +911,17 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
         type: "thread.stop",
         commandId: yield* allocateCommandId(input),
         threadId,
+        ...(isParentTarget && input.expectedRunId !== undefined
+          ? { expectedRunId: input.expectedRunId }
+          : {}),
+        ...(isParentTarget && input.expectedBackgroundTaskIds !== undefined
+          ? { expectedBackgroundTaskIds: input.expectedBackgroundTaskIds }
+          : {}),
       });
     }
+  }
+  if (runId === undefined && isParentTarget && input.expectedRunId !== undefined) {
+    runId = input.expectedRunId;
   }
   if (runId === undefined) {
     const projection = yield* getProjection(threadId);

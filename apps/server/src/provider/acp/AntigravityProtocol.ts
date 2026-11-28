@@ -552,14 +552,17 @@ export function normalizeAntigravitySessionUpdate(
     );
     return decoded === undefined ? [] : [decoded];
   });
-  const contentImages =
+  let hasContentImage = false;
+  const contentBlocks =
     update.rawOutput === undefined
-      ? (content ?? []).flatMap((entry) => {
+      ? (content ?? []).flatMap((entry): ReadonlyArray<EffectAcpSchema.ContentBlock> => {
           if (entry.type !== "content") return [];
           const image = readToolOutputImage(entry.content);
-          return image?.data === undefined
-            ? []
-            : [{ type: "image", mimeType: image.mimeType, data: image.data }];
+          if (image?.data !== undefined) {
+            hasContentImage = true;
+            return [{ type: "image", mimeType: image.mimeType, data: image.data }];
+          }
+          return [entry.content];
         })
       : [];
   const meta = sanitizeAntigravityToolPayload(update._meta);
@@ -573,8 +576,8 @@ export function normalizeAntigravitySessionUpdate(
         : {}),
       ...(update.rawOutput !== undefined
         ? { rawOutput: sanitizeAntigravityToolPayload(update.rawOutput, { keepImages: true }) }
-        : contentImages.length > 0
-          ? { rawOutput: { content: contentImages } }
+        : hasContentImage
+          ? { rawOutput: { content: contentBlocks } }
           : {}),
       ...(update.content !== undefined ? { content: content ?? [] } : {}),
       ...(update._meta !== undefined ? { _meta: isJsonRecord(meta) ? meta : null } : {}),

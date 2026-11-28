@@ -1,3 +1,5 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect has no free-space query.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type { HostResourcesSnapshot } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8,7 +10,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { ServerConfig } from "../config.ts";
 
 export class HostResources extends Context.Service<
   HostResources,
@@ -74,6 +79,32 @@ const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const config = yield* Effect.serviceOption(ServerConfig);
+  const readDisk = Effect.promise(async () => {
+    const target = Option.match(config, {
+      onNone: NodeOS.homedir,
+      onSome: ({ stateDir }) => stateDir,
+    });
+    try {
+      return await NodeFSP.statfs(target);
+    } catch {
+      return undefined;
+    }
+  }).pipe(
+    Effect.map((stats) => {
+      if (!stats) return {};
+      const { bsize, bavail, blocks } = stats;
+      const diskFreeBytes = Math.floor(bavail * bsize);
+      const diskTotalBytes = Math.floor(blocks * bsize);
+      return bsize > 0 &&
+        Number.isSafeInteger(diskFreeBytes) &&
+        Number.isSafeInteger(diskTotalBytes) &&
+        diskFreeBytes >= 0 &&
+        diskTotalBytes >= 0
+        ? { diskFreeBytes, diskTotalBytes }
+        : {};
+    }),
+  );
 
   const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
 
@@ -178,6 +209,7 @@ const make = Effect.fn("makeHostResources")(function* () {
       cpuCount,
       availableMemoryBytes: Math.min(totalMemoryBytes, Math.max(0, availableMemoryBytes)),
       totalMemoryBytes,
+      ...(yield* readDisk),
     };
   });
 

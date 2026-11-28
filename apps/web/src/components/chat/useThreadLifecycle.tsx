@@ -21,6 +21,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   type EnvironmentId,
+  type RunId,
   type ScopedThreadRef,
   type ThreadId,
   ProviderInteractionMode,
@@ -114,6 +115,7 @@ interface ThreadLifecycleInput {
   /** The usage-limit recovery banner shows this snooze and its Wake now. */
   readonly limitRecoveryHoldsSnooze: boolean;
   readonly activeLatestRun: EnvironmentThreadShell["latestRun"];
+  readonly backgroundWorkExpectedRunId?: RunId | undefined;
   readonly activeProjectCwd: string | null;
   readonly serverConfig: EnvironmentServerConfig | null;
   readonly runtimeMode: RuntimeMode;
@@ -169,6 +171,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeThreadKey,
     activeThreadShell,
     activeLatestRun,
+    backgroundWorkExpectedRunId,
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
@@ -438,22 +441,32 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     pendingBackgroundTasks,
     useDeadlinePassed(backgroundWorkStop?.retryAt ?? null),
   );
-  const handleStopBackgroundWork = async () => {
+  const handleStopBackgroundWork = async (targetTaskIds?: ReadonlyArray<string>) => {
     if (
       isStoppingBackgroundWork ||
       !activeThread ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     )
       return;
+    const taskIds =
+      targetTaskIds && targetTaskIds.length > 0
+        ? targetTaskIds
+        : pendingBackgroundTasks.map((task) => task.taskId);
     const request: BackgroundWorkStopRequest = {
       threadKey: `${environmentId}:${activeThread.id}`,
-      taskIds: pendingBackgroundTasks.map((task) => task.taskId),
+      taskIds,
       retryAt: null,
     };
     setBackgroundWorkStops((current) => ({ ...current, [request.threadKey]: request }));
     const result = await interruptThreadTurn({
       environmentId,
-      input: { threadId: activeThread.id },
+      input: {
+        threadId: activeThread.id,
+        ...(backgroundWorkExpectedRunId !== undefined
+          ? { expectedRunId: backgroundWorkExpectedRunId }
+          : {}),
+        ...(taskIds.length > 0 ? { expectedBackgroundTaskIds: taskIds } : {}),
+      },
     });
     setBackgroundWorkStops((current) =>
       current[request.threadKey] !== request

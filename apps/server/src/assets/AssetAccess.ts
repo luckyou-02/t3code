@@ -152,6 +152,7 @@ const AssetClaimsSchema = Schema.Union([
     kind: Schema.Literal("media-file-exact"),
     filePath: Schema.String,
     download: Schema.optionalKey(Schema.Boolean),
+    fileName: Schema.optionalKey(Schema.String),
     device: Schema.String,
     inode: Schema.String,
     expiresAt: Schema.Number,
@@ -417,6 +418,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
   function* (input: {
     readonly requestedPath: string;
     readonly expectedCanonicalPath?: string;
+    readonly downloadFileName?: string;
     readonly workspaceRoot: string | undefined;
     readonly resource: AssetResource;
     readonly expiresAt: number;
@@ -486,16 +488,25 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
         checkedPath: input.requestedPath,
       });
     }
+    const rawDownloadName =
+      input.downloadFileName !== undefined
+        ? path.basename(input.downloadFileName)
+        : path.basename(input.requestedPath);
+    const selectedFileName =
+      download && rawDownloadName.length > 0 && rawDownloadName !== "." && rawDownloadName !== ".."
+        ? rawDownloadName
+        : undefined;
     return {
       claims: {
         version: 1 as const,
         kind: "media-file-exact" as const,
         filePath: canonicalFile,
         ...(download ? { download: true } : {}),
+        ...(selectedFileName !== undefined ? { fileName: selectedFileName } : {}),
         ...opened.identity,
         expiresAt: input.expiresAt,
       },
-      fileName: path.basename(canonicalFile),
+      fileName: selectedFileName ?? path.basename(canonicalFile),
       fileRevision: opened.fileRevision,
       imageDimensions: opened.dimensions,
     };
@@ -558,6 +569,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
         ...input,
         requestedPath: canonicalFile,
         expectedCanonicalPath: canonicalFile,
+        downloadFileName: path.basename(resolved.relativePath),
       });
     }
     // The response type follows the file a link points at, so that file must be previewable too.
@@ -1097,7 +1109,8 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
   if (claims.kind === "media-file-exact") {
-    if (decodedPath !== path.basename(claims.filePath)) return null;
+    const expectedFileName = claims.fileName ?? path.basename(claims.filePath);
+    if (decodedPath !== expectedFileName) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to resolve canonical media path.", {
@@ -1124,7 +1137,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
           path: canonicalFile,
           mimeType,
           file,
-          ...(claims.download ? { download: true, fileName: path.basename(canonicalFile) } : {}),
+          ...(claims.download ? { download: true, fileName: expectedFileName } : {}),
         } satisfies ResolvedAsset)
       : null;
   }

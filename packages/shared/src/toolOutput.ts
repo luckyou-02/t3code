@@ -413,14 +413,31 @@ export function mcpToolResultOutput(result: {
   return structuredContent ?? result.content;
 }
 
-export function omitToolOutputImageData(value: unknown): unknown {
-  const omit = (block: unknown) => {
+export function capToolOutputImageData(
+  value: unknown,
+  maxImages = MAX_TOOL_OUTPUT_IMAGES,
+): unknown {
+  let seen = 0;
+  let changed = false;
+  const cap = (block: unknown) => {
     const image = readToolOutputImage(block);
-    return image?.data === undefined ? block : { type: "image", mimeType: image.mimeType };
+    if (image === null) return block;
+    seen += 1;
+    if (seen <= maxImages || image.data === undefined) return block;
+    changed = true;
+    return { type: "image", mimeType: image.mimeType };
   };
-  if (Array.isArray(value)) return value.map(omit);
-  if (Predicate.isObject(value) && Array.isArray(value.content)) {
-    return { ...value, content: value.content.map(omit) };
+  if (Array.isArray(value)) {
+    const mapped = value.map(cap);
+    return changed ? mapped : value;
   }
-  return omit(value);
+  if (Predicate.isObject(value) && Array.isArray(value.content)) {
+    const mapped = value.content.map(cap);
+    return changed ? { ...value, content: mapped } : value;
+  }
+  return cap(value);
+}
+
+export function omitToolOutputImageData(value: unknown): unknown {
+  return capToolOutputImageData(value, 0);
 }

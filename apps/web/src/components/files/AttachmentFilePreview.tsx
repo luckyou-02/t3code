@@ -42,12 +42,13 @@ import { AudioPreview } from "./AudioPreview";
 import { BrowserDocumentFrame } from "./BrowserDocumentFrame";
 import { DelimitedTablePreview } from "./DelimitedTablePreview";
 import {
-  FILE_SURFACE_SUBHEADER_CLASS,
   FileSurfaceAction,
   FileSurfaceFailure,
   FileSurfaceLoading,
   FileSurfaceNotice,
+  FILE_SURFACE_SUBHEADER_CLASS,
 } from "./fileSurfaceChrome";
+import { downloadAssetUrl } from "./useFileDownload";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -147,11 +148,7 @@ export function AttachmentFilePreview(props: {
       }
     : null;
   const resource = assetResource ?? attachmentResource;
-  const downloadResource = resource
-    ? resource._tag === "draft-workspace-file"
-      ? resource
-      : { ...resource, disposition: "attachment" as const }
-    : null;
+  const downloadResource = resource ? { ...resource, disposition: "attachment" as const } : null;
   const refresh = useAssetUrlRefresh(
     props.file ? null : (props.asset?.environmentId ?? null),
     props.file ? null : resource,
@@ -255,13 +252,12 @@ export function AttachmentFilePreview(props: {
   const save = () => {
     setSaving(true);
     void settlePromise(async () => {
-      let file = props.file;
+      const file = props.file;
       if (!file) {
         const target = await prepareDownload();
         if (!target) throw new Error(gt("Reconnect to the environment and try again."));
-        const response = await fetch(target);
-        if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-        file = await response.blob();
+        await downloadAssetUrl(target, props.name, gt("The file could not be loaded. Try again."));
+        return;
       }
       // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
       const downloadUrl = URL.createObjectURL(file);

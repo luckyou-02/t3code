@@ -313,6 +313,33 @@ describe("hosted thread links", () => {
       [`\\[old](${hosted})`, `\\[old](${relabeled})`],
       [`\\[ ${hosted} ](https://example.com)`, `\\[ ${relabeled} ](https://example.com)`],
       ["\\[old](t3-thread://v2/there/t1) \\<t3-thread://v2/there/t1>"],
+      [
+        ["- ~~~", "  code", "", `[Title](${hosted})`].join("\n"),
+        ["- ~~~", "  code", "", relabeled].join("\n"),
+      ],
+      [
+        ["- ~~~", `  [Ignored](${hosted})`, "", `[Title](${hosted})`].join("\n"),
+        ["- ~~~", `  [Ignored](${hosted})`, "", relabeled].join("\n"),
+      ],
+      [
+        ["> ```", "> [InsideQuote](t3-thread://v2/there/t1)", `[OutsideQuote](${hosted})`].join(
+          "\n",
+        ),
+        ["> ```", "> [InsideQuote](t3-thread://v2/there/t1)", relabeled].join("\n"),
+      ],
+      [
+        ["- item", "", "  ~~~", "  code", "", `[Continuation](${hosted})`].join("\n"),
+        ["- item", "", "  ~~~", "  code", "", relabeled].join("\n"),
+      ],
+      [
+        ["- ~~~", "  code", `- [Sibling](${hosted})`].join("\n"),
+        ["- ~~~", "  code", `- ${relabeled}`].join("\n"),
+      ],
+      [["    ~~~", "", `[Indented](${hosted})`].join("\n"), ["    ~~~", "", relabeled].join("\n")],
+      [
+        ["> - ~~~", ">   code", `> [OutsideQuoteList](${hosted})`].join("\n"),
+        ["> - ~~~", ">   code", `> ${relabeled}`].join("\n"),
+      ],
     ] as const) {
       expect(relabelThreadLinks(markdown, local, title)).toBe(expected ?? markdown);
       expect(threadLinkRefs(markdown, local)).toEqual(

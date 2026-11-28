@@ -168,6 +168,7 @@ import {
   derivePhase,
   deriveActiveWorkStartedAt,
   deriveCanInterruptRunningThread,
+  findLatestTaskList,
   findRevertCheckpoint,
   isLatestRunSettled,
 } from "../session-logic";
@@ -2096,11 +2097,21 @@ export default function ChatView(props: ChatViewProps) {
   const showsBackgroundTasksItem = useClientSettings(
     (settings) => resolveThreadDetailsVisibility(settings).backgroundTasks,
   );
+  const showsTasksItem = useClientSettings(
+    (settings) => resolveThreadDetailsVisibility(settings).tasks,
+  );
   // Same conditions ThreadDetailsPanel uses to render the section.
   const backgroundWorkInDetailsCard =
     !embedded &&
     !draftId &&
     showsBackgroundTasksItem &&
+    threadPanelPresentation === "inline" &&
+    threadPanelInlineOpen;
+  // Same conditions ThreadDetailsPanel uses to render the Tasks section.
+  const tasksInDetailsCard =
+    !embedded &&
+    !draftId &&
+    showsTasksItem &&
     threadPanelPresentation === "inline" &&
     threadPanelInlineOpen;
   const threadPanelOpen = useRightPanelStore((state) =>
@@ -2599,6 +2610,11 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadKey,
     activeThreadShell,
     activeLatestRun,
+    backgroundWorkExpectedRunId:
+      serverProjection?.runs.findLast((run) => run.status !== "queued")?.id ??
+      (activeLatestRun !== null && activeLatestRun.status !== "queued"
+        ? activeLatestRun.runId
+        : undefined),
     limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
@@ -2701,9 +2717,12 @@ export default function ChatView(props: ChatViewProps) {
       return next;
     });
   };
-  // While a question or approval owns the composer, its text answers that, not the agent.
+  // While a question, approval or queued edit owns the composer, its text belongs to that, not the next send.
   const freshSessionCommandAvailable =
-    freshSessionAvailable && activePendingApproval === null && pendingUserInputs.length === 0;
+    freshSessionAvailable &&
+    activePendingApproval === null &&
+    pendingUserInputs.length === 0 &&
+    !queuedRunEdit.isEditing;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
@@ -3298,7 +3317,7 @@ export default function ChatView(props: ChatViewProps) {
   // The executing run, not the latest: a queued follow-up becomes the latest run while this one works.
   const executingRunId = isWorking ? (activeRuntime?.activeRunId ?? null) : null;
   const taskChecklist =
-    executingRunId !== null && serverProjection !== null
+    !tasksInDetailsCard && executingRunId !== null && serverProjection !== null
       ? latestTaskChecklist(serverProjection.plans, executingRunId)
       : null;
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
@@ -4154,6 +4173,7 @@ export default function ChatView(props: ChatViewProps) {
                   onUpdateProjectScript={updateProjectScriptStable}
                   onDeleteProjectScript={deleteProjectScriptStable}
                   backgroundWork={backgroundWork}
+                  taskList={findLatestTaskList(serverProjection)}
                   usage={{
                     providerInstanceId: activeProviderInstanceId,
                     model: activeUsageModel,

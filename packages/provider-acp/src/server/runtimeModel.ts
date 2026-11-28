@@ -532,6 +532,13 @@ function normalizeToolCallStatus(
   }
 }
 
+const UNQUOTED_APPROVAL_ARG = /^[A-Za-z0-9_./:@%+=,-]+$/;
+
+function formatApprovalCommandArg(arg: string): string {
+  if (arg.length === 0) return "''";
+  return UNQUOTED_APPROVAL_ARG.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
 // `verbatim` keeps each string as the agent sent it. An approval shows that text, edges included.
 function normalizeCommandValue(value: unknown, verbatim = false): string | undefined {
   if (typeof value === "string" && value.trim().length > 0) {
@@ -542,11 +549,14 @@ function normalizeCommandValue(value: unknown, verbatim = false): string | undef
   }
   const parts: Array<string> = [];
   for (const entry of value) {
-    if (typeof entry === "string") {
-      const part = entry.trim();
-      if (part.length > 0) {
-        parts.push(verbatim ? entry : part);
-      }
+    if (typeof entry !== "string") continue;
+    if (verbatim) {
+      parts.push(formatApprovalCommandArg(entry));
+      continue;
+    }
+    const part = entry.trim();
+    if (part.length > 0) {
+      parts.push(part);
     }
   }
   return parts.length > 0 ? parts.join(" ") : undefined;
@@ -572,9 +582,14 @@ function extractToolCallCommand(
     if (directCommand) {
       return directCommand;
     }
-    const executable = typeof rawInput.executable === "string" ? rawInput.executable.trim() : "";
+    const rawExecutable = typeof rawInput.executable === "string" ? rawInput.executable : "";
+    const executable = verbatim
+      ? rawExecutable.length > 0
+        ? formatApprovalCommandArg(rawExecutable)
+        : ""
+      : rawExecutable.trim();
     const args = normalizeCommandValue(rawInput.args, verbatim);
-    if (executable && args) {
+    if (executable && args !== undefined) {
       return `${executable} ${args}`;
     }
     if (executable) {

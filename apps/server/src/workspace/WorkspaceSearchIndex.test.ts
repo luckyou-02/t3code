@@ -575,6 +575,17 @@ it.live("answers content searches with git grep while a slow content index build
       [4, 512, [{ start: 2, end: 11 }]],
     ]);
 
+    yield* fileSystem.writeFileString(path.join(cwd, "src/long-words.ts"), `${"x ".repeat(260)}y`);
+    const repeatedLongWord = yield* search({ query: "x", wholeWord: true });
+    expect(
+      repeatedLongWord.matches.map((match) => [
+        match.path,
+        match.lineContent.length,
+        match.matchRanges.length,
+        match.matchRanges.at(-1),
+      ]),
+    ).toContainEqual(["src/long-words.ts", 512, 256, { start: 510, end: 511 }]);
+
     isWarmupComplete = true;
     yield* search({});
     expect(grep).toHaveBeenCalledTimes(3);

@@ -30,6 +30,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import { type AntigravityCliReleaseAsset } from "./antigravityCliRelease.ts";
+import { AntigravityDownloadError } from "./antigravityDownload.ts";
 
 const serverContents = "antigravity runtime\n";
 const previousReleaseId = "1".repeat(64);
@@ -814,6 +815,94 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       expect((yield* installation.resolve()).version).toBe(assetVersion);
       expect(yield* fs.exists(path.join(installation.managedDirectory, "downloads"))).toBe(false);
     }),
+  );
+
+  it.effect("times out a non-Range fallback stream when the body stalls", () =>
+    Effect.gen(function* () {
+      const bodyEntered = yield* Deferred.make<void>();
+      const { installation } = yield* makeHarness({
+        previous: true,
+        body: Stream.fromEffect(
+          Deferred.succeed(bodyEntered, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+      });
+      const terminal = yield* terminalState(installation).pipe(Effect.forkChild);
+      yield* installation.start;
+      yield* Deferred.await(bodyEntered);
+      yield* TestClock.adjust("60 seconds");
+      expect(yield* Fiber.join(terminal)).toMatchObject({
+        phase: "failed",
+        message:
+          "Could not download Antigravity from Google. Check the network connection and any proxy settings, then try again.",
+      });
+      yield* expectPreviousRelease(installation);
+    }),
+  );
+
+  it.effect(
+    "aborts a Range download without further segment writes when the cache lock is lost",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const compromised = yield* Deferred.make<never, AntigravityDownloadError>();
+        let lost = false;
+        const segmentWrites: string[] = [];
+        const secondSegmentReached = yield* Deferred.make<void>();
+        const { installation } = yield* makeHarness({
+          previous: true,
+          ranges: true,
+          download: {
+            ...testDownload,
+            concurrency: 1,
+            acquireLock: () =>
+              Effect.succeed({
+                isCompromised: () => lost,
+                awaitCompromised: Deferred.await(compromised),
+              }),
+          },
+          rangeBody: (from) =>
+            from === 8
+              ? Stream.fromEffect(
+                  Effect.gen(function* () {
+                    lost = true;
+                    yield* Deferred.succeed(secondSegmentReached, undefined);
+                    yield* Deferred.fail(
+                      compromised,
+                      new AntigravityDownloadError({
+                        detail: "The Antigravity download cache lock was lost. Try again.",
+                        retryable: false,
+                      }),
+                    );
+                    return new Uint8Array(completeArchive.subarray(8, 16));
+                  }),
+                )
+              : undefined,
+          fileSystem: FileSystem.FileSystem.of({
+            ...fs,
+            open: (target, options) =>
+              target.endsWith(".part")
+                ? fs.open(target, options).pipe(
+                    Effect.map((file) =>
+                      Object.assign(Object.create(file), {
+                        writeAll: (chunk: Uint8Array) =>
+                          Effect.sync(() => segmentWrites.push(target)).pipe(
+                            Effect.andThen(file.writeAll(chunk)),
+                          ),
+                      }),
+                    ),
+                  )
+                : fs.open(target, options),
+          }),
+        });
+        const terminal = yield* terminalState(installation).pipe(Effect.forkChild);
+        yield* installation.start;
+        yield* Deferred.await(secondSegmentReached);
+        expect(yield* Fiber.join(terminal)).toMatchObject({
+          phase: "failed",
+          message: "The Antigravity download cache lock was lost. Try again.",
+        });
+        expect(segmentWrites.some((target) => target.endsWith("8-15.part"))).toBe(false);
+      }),
   );
 
   it.effect("refuses activation and clears cached segments when the merged checksum fails", () =>

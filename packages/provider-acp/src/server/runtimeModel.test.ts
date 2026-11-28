@@ -575,7 +575,7 @@ describe("AcpRuntimeModel", () => {
         `git status${end}`,
       );
       expect(detail({ kind: "execute", rawInput: { command: ["git", `status${end}`] } })).toBe(
-        `git status${end}`,
+        `git 'status${end}'`,
       );
       expect(
         detail({ kind: "execute", rawInput: { executable: "git", args: `status${end}` } }),
@@ -588,6 +588,19 @@ describe("AcpRuntimeModel", () => {
         `Open example.test${end}`,
       );
     }
+    // Array arguments keep empty strings, pure whitespace, and internal spaces unambiguously quoted.
+    expect(detail({ kind: "execute", rawInput: { command: ["echo", " ", "ok"] } })).toBe(
+      "echo ' ' ok",
+    );
+    expect(detail({ kind: "execute", rawInput: { command: ["echo", "ok"] } })).toBe("echo ok");
+    expect(detail({ kind: "execute", rawInput: { command: ["echo", "", "ok"] } })).toBe(
+      "echo '' ok",
+    );
+    expect(detail({ kind: "execute", rawInput: { command: ["rm", "a b"] } })).toBe("rm 'a b'");
+    expect(detail({ kind: "execute", rawInput: { command: ["rm", "a", "b"] } })).toBe("rm a b");
+    expect(
+      detail({ kind: "execute", rawInput: { executable: "my tool", args: ["", "arg 1"] } }),
+    ).toBe("'my tool' '' 'arg 1'");
     // The tool call itself keeps its trimmed command, and a blank command is still no command.
     const request = parsePermissionRequest({
       sessionId: "session-1",

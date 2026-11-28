@@ -90,6 +90,40 @@ describe("uiStateStore pure functions", () => {
 
     expect(next.projectOrder).toEqual([keyB, keyC, keyALocal, keyARemote]);
   });
+
+  it("preserves unloaded project slots when dragging visible projects", () => {
+    const remote = "env-remote:proj-r";
+    const localA = "env-local:proj-a";
+    const localB = "env-local:proj-b";
+    const localC = "env-local:proj-c";
+
+    expect(
+      reorderProjects(
+        makeUiState({ projectOrder: [remote, localB, localA] }),
+        [localB, localA],
+        [localA],
+        [localB],
+      ).projectOrder,
+    ).toEqual([remote, localA, localB]);
+
+    expect(
+      reorderProjects(
+        makeUiState({ projectOrder: [localB, remote, localA] }),
+        [localB, localA],
+        [localA],
+        [localB],
+      ).projectOrder,
+    ).toEqual([localA, remote, localB]);
+
+    expect(
+      reorderProjects(
+        makeUiState({ projectOrder: [remote, localB] }),
+        [localB, localC],
+        [localC],
+        [localB],
+      ).projectOrder,
+    ).toEqual([remote, localC, localB]);
+  });
 });
 
 describe("parsePersistedState", () => {

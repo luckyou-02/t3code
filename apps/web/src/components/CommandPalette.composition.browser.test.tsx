@@ -12,10 +12,16 @@ const scopes = vi.hoisted(() => ({
   denied: undefined as string | undefined,
   sourceControl: undefined as unknown,
   os: "linux",
+  handleNewThread: vi.fn<() => Promise<void>>(),
+  addProject: vi.fn<() => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown) => {
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
+  scopes.handleNewThread.mockReset().mockResolvedValue(undefined);
+  scopes.addProject
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: { projectId: "project-cloned" } });
 };
 const githubAvailable = {
   versionControlSystems: [],
@@ -62,15 +68,15 @@ vi.mock("../hooks/useHandleNewThread", () => ({
     activeDraftThread: null,
     activeThread: null,
     defaultProjectRef: null,
-    handleNewThread: async () => undefined,
+    handleNewThread: scopes.handleNewThread,
   }),
-  useNewThreadHandler: () => async () => undefined,
+  useNewThreadHandler: () => scopes.handleNewThread,
 }));
 vi.mock("../hooks/useOpenPanelPullRequestUrl", () => ({ useOpenPanelPullRequestUrl: () => null }));
 vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBootstraps: () => [] }));
 vi.mock("../state/use-atom-command", () => ({
   // The add-project destination step starts a clone and follows its project id.
-  useAtomCommand: () => async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+  useAtomCommand: () => scopes.addProject,
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -264,4 +270,50 @@ it("opens the system folder picker for a local folder on the Windows desktop bac
     scopes.os = "linux";
     Reflect.deleteProperty(window, "desktopBridge");
   }
+});
+
+it("keeps the current thread open when a folder add finishes after navigating away", async () => {
+  setup();
+  const pending = Promise.withResolvers<{ _tag: "Success"; value: { projectId: string } }>();
+  scopes.addProject.mockReturnValue(pending.promise);
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  await page.getByRole("combobox").fill("/workspace/added");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(scopes.addProject).toHaveBeenCalledOnce());
+
+  await act(() =>
+    screen.router!.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: "local", threadId: "another-thread" },
+    }),
+  );
+  await act(async () => {
+    pending.resolve({ _tag: "Success", value: { projectId: "project-added" } });
+    await pending.promise;
+  });
+
+  expect(screen.router!.state.location.pathname).toBe("/local/another-thread");
+  expect(scopes.handleNewThread).not.toHaveBeenCalled();
+});
+
+it("opens the added folder after navigating to the same pathname with different search params", async () => {
+  setup();
+  const pending = Promise.withResolvers<{ _tag: "Success"; value: { projectId: string } }>();
+  scopes.addProject.mockReturnValue(pending.promise);
+  await using screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("Local folder", { exact: true }).click();
+  await page.getByRole("combobox").fill("/workspace/next");
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(scopes.addProject).toHaveBeenCalledOnce());
+
+  await act(() => screen.router!.navigate({ href: "/?panel=files" }));
+  await act(async () => {
+    pending.resolve({ _tag: "Success", value: { projectId: "project-next" } });
+    await pending.promise;
+  });
+
+  expect(scopes.handleNewThread).toHaveBeenCalledOnce();
 });

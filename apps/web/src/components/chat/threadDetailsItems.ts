@@ -28,6 +28,12 @@ export const THREAD_DETAILS_ITEMS = [
   { id: "usage", label: msg("Usage limits"), defaultVisible: false },
   { id: "context", label: msg("Context window"), defaultVisible: false },
   {
+    id: "machineLoad",
+    label: msg("Machine load", { $context: "thread details item: CPU, memory and disk use" }),
+    defaultVisible: false,
+  },
+  { id: "tasks", label: msg("Agent tasks"), defaultVisible: false },
+  {
     id: "backgroundTasks",
     label: msg("Background tasks", { $context: "thread details item" }),
     defaultVisible: true,

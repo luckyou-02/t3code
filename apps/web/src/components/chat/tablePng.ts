@@ -40,7 +40,19 @@ type DrawOp =
       letterSpacing: string;
       alpha: number;
     }
-  | { kind: "image"; box: Box; image: Promise<CanvasImageSource | null>; alpha: number }
+  | {
+      kind: "image";
+      box: Box;
+      image: Promise<CanvasImageSource | null>;
+      alpha: number;
+      fallback?: {
+        readonly alt: string;
+        readonly font: string;
+        readonly color: string;
+        readonly direction: CanvasDirection;
+        readonly letterSpacing: string;
+      };
+    }
   | { kind: "clip"; box: Box }
   | { kind: "unclip" };
 
@@ -90,6 +102,61 @@ function transformText(text: string, transform: string): string {
 function cornerRadius(value: string, box: Box): number {
   const radius = Number.parseFloat(value) || 0;
   return value.endsWith("%") ? (Math.min(box.width, box.height) * radius) / 100 : radius;
+}
+
+/** A cross-origin image would taint the canvas and fail the whole encode, so test it alone. */
+function isReadable(image: HTMLImageElement): boolean {
+  const probe = createCanvas(1, 1, "srgb");
+  try {
+    probe?.context.drawImage(image, 0, 0, 1, 1);
+    probe?.context.getImageData(0, 0, 1, 1);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function drawImageFallback(
+  context: Canvas2D["context"],
+  box: Box,
+  alpha: number,
+  fallback: {
+    readonly alt: string;
+    readonly font: string;
+    readonly color: string;
+    readonly direction: CanvasDirection;
+    readonly letterSpacing: string;
+  },
+): void {
+  if (box.width <= 0 || box.height <= 0) return;
+  if (fallback.alt.length > 0) {
+    const fontSize = Number.parseFloat(/(\d+(?:\.\d+)?)px/.exec(fallback.font)?.[1] ?? "") || 12;
+    context.save();
+    context.beginPath();
+    context.rect(box.x, box.y, box.width, box.height);
+    context.clip();
+    context.globalAlpha = alpha;
+    context.font = fallback.font;
+    context.fillStyle = fallback.color;
+    context.direction = fallback.direction;
+    context.letterSpacing = fallback.letterSpacing;
+    context.fillText(fallback.alt, box.x, box.y + box.height / 2 + fontSize * 0.35);
+    context.restore();
+  } else {
+    const inset = 0.5;
+    context.globalAlpha = alpha * 0.35;
+    context.strokeStyle = fallback.color;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.roundRect(
+      box.x + inset,
+      box.y + inset,
+      Math.max(box.width - 1, 0),
+      Math.max(box.height - 1, 0),
+      1.5,
+    );
+    context.stroke();
+  }
 }
 
 /** Replays draw ops; `images[i]` is the decoded source for an image op at index `i`. */
@@ -156,7 +223,13 @@ function paintOps(
       }
       case "image": {
         const image = images[index];
-        if (!image) break;
+        if (!image) {
+          if (op.fallback) {
+            drawImageFallback(context, op.box, op.alpha, op.fallback);
+            font = "";
+          }
+          break;
+        }
         context.globalAlpha = op.alpha;
         context.drawImage(image, op.box.x, op.box.y, op.box.width, op.box.height);
         break;
@@ -476,29 +549,42 @@ export async function renderTablePng(table: HTMLTableElement): Promise<Blob> {
 
   const visitImage = (image: HTMLImageElement, style: CSSStyleDeclaration, alpha: number) => {
     if (!image.complete || image.naturalWidth === 0) return;
-    // A cross-origin image would taint the canvas and fail the whole encode, so test it alone.
-    const probe = createCanvas(1, 1, "srgb");
-    try {
-      probe?.context.drawImage(image, 0, 0, 1, 1);
-      probe?.context.getImageData(0, 0, 1, 1);
-    } catch {
-      return;
-    }
     const rect = image.getBoundingClientRect();
     const inset = (side: "Top" | "Right" | "Bottom" | "Left") =>
       (Number.parseFloat(style[`border${side}Width`]) || 0) +
       (Number.parseFloat(style[`padding${side}`]) || 0);
-    const box = toBox(rect);
+    const outerBox = toBox(rect);
+    const box = {
+      x: outerBox.x + inset("Left"),
+      y: outerBox.y + inset("Top"),
+      width: outerBox.width - inset("Left") - inset("Right"),
+      height: outerBox.height - inset("Top") - inset("Bottom"),
+    };
+    // Desktop serves workspace assets from the server's origin, not the page's; the server
+    // answers with CORS headers, so a CORS load of the same URL can be drawn. When CORS is not
+    // available either, fall back to alt text or a placeholder border instead of tainting encode.
+    let source: Promise<CanvasImageSource | null> = Promise.resolve(image);
+    if (!isReadable(image)) {
+      const corsImage = new Image();
+      corsImage.crossOrigin = "anonymous";
+      corsImage.src = image.currentSrc || image.src;
+      source = corsImage.decode().then(
+        () => (isReadable(corsImage) ? corsImage : null),
+        () => null,
+      );
+    }
     contentOps.push({
       kind: "image",
-      box: {
-        x: box.x + inset("Left"),
-        y: box.y + inset("Top"),
-        width: box.width - inset("Left") - inset("Right"),
-        height: box.height - inset("Top") - inset("Bottom"),
-      },
-      image: Promise.resolve(image),
+      box,
+      image: source,
       alpha,
+      fallback: {
+        alt: image.alt.trim(),
+        font: canvasFont(style),
+        color: style.color,
+        direction: style.direction === "rtl" ? "rtl" : "ltr",
+        letterSpacing: style.letterSpacing,
+      },
     });
   };
 

@@ -193,6 +193,7 @@ function Panel({
         onDeleteProjectScript={scriptResult}
         usage={{} as never}
         backgroundWork={{ tasks: [] } as never}
+        taskList={null}
       />
     </ChatCanvasContext>
   );

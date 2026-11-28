@@ -11,6 +11,7 @@ import {
   ThreadId,
   type OrchestrationV2Command,
   type OrchestrationV2ShellSnapshot,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -106,6 +107,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly loadEarlier?: () => Effect.Effect<ThreadHistoryController.ThreadHistoryLoadEarlierResult>;
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
+  readonly threadStop?: boolean;
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
 }) {
@@ -115,6 +117,9 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   }>();
   const reconciled = yield* Queue.unbounded<ThreadId>();
   const liveSession = Option.some({
+    initialConfig: Effect.succeed({
+      environment: { capabilities: { threadStop: options?.threadStop === true } },
+    } as ServerConfig),
     client: {
       [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
         Effect.gen(function* () {
@@ -342,6 +347,59 @@ describe("interrupt turn", () => {
       yield* Scope.close(threadScope, Exit.void);
       expect((yield* Fiber.join(result))._tag).toBe("Success");
     }),
+  );
+
+  it.effect(
+    "forwards background stop expectations on thread.stop and expectedRunId on fallback",
+    () =>
+      Effect.gen(function* () {
+        const modern = yield* makeHarness({ threadStop: true });
+        const modernStop = yield* Effect.forkChild(
+          Effect.exit(
+            modern.commands.interruptTurn.run(modern.registry, {
+              environmentId: ENVIRONMENT_ID,
+              input: {
+                threadId: THREAD_ID,
+                expectedRunId: RunId.make("run-1"),
+                expectedBackgroundTaskIds: ["task-a"],
+              },
+            }),
+          ),
+          { startImmediately: true },
+        );
+        const modernRequest = yield* Queue.take(modern.requests);
+        expect(modernRequest.command).toMatchObject({
+          type: "thread.stop",
+          threadId: THREAD_ID,
+          expectedRunId: RunId.make("run-1"),
+          expectedBackgroundTaskIds: ["task-a"],
+        });
+        yield* Deferred.succeed(modernRequest.reply, { sequence: 1 });
+        expect((yield* Fiber.join(modernStop))._tag).toBe("Success");
+
+        const legacy = yield* makeHarness({ threadStop: false });
+        const legacyStop = yield* Effect.forkChild(
+          Effect.exit(
+            legacy.commands.interruptTurn.run(legacy.registry, {
+              environmentId: ENVIRONMENT_ID,
+              input: {
+                threadId: THREAD_ID,
+                expectedRunId: RunId.make("run-1"),
+                expectedBackgroundTaskIds: ["task-a"],
+              },
+            }),
+          ),
+          { startImmediately: true },
+        );
+        const legacyRequest = yield* Queue.take(legacy.requests);
+        expect(legacyRequest.command).toMatchObject({
+          type: "run.interrupt",
+          threadId: THREAD_ID,
+          runId: RunId.make("run-1"),
+        });
+        yield* Deferred.succeed(legacyRequest.reply, { sequence: 2 });
+        expect((yield* Fiber.join(legacyStop))._tag).toBe("Success");
+      }),
   );
 });
 

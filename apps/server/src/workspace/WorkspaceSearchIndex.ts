@@ -879,18 +879,32 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       }
       const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
       const lineContent = line.slice(0, CONTENT_LINE_MAX_LENGTH);
-      const ranges = (
-        literal
-          ? Array.from((input.wholeWord ? line : lineContent).matchAll(literal), (match) => ({
-              start: match.index,
-              end: match.index + match[0].length,
-            }))
-          : // A match can take in the `\r` of a CRLF line, which `line` leaves out.
-            locateRegexMatches(rawLine, regexMatches.get(key)).flatMap(({ start, end }) =>
-              start < line.length ? [{ start, end: Math.min(end, line.length) }] : [],
-            )
-      ).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
-      if (input.wholeWord && ranges.length === 0) continue;
+      let hasWholeWordMatch = false;
+      let ranges: Array<{ readonly start: number; readonly end: number }>;
+      if (literal && input.wholeWord) {
+        ranges = [];
+        for (const match of line.matchAll(literal)) {
+          const range = { start: match.index, end: match.index + match[0].length };
+          if (!isWholeWordRange(line, range)) continue;
+          hasWholeWordMatch = true;
+          if (range.end <= lineContent.length) ranges.push(range);
+          else break;
+        }
+      } else {
+        ranges = (
+          literal
+            ? Array.from(lineContent.matchAll(literal), (match) => ({
+                start: match.index,
+                end: match.index + match[0].length,
+              }))
+            : // A match can take in the `\r` of a CRLF line, which `line` leaves out.
+              locateRegexMatches(rawLine, regexMatches.get(key)).flatMap(({ start, end }) =>
+                start < line.length ? [{ start, end: Math.min(end, line.length) }] : [],
+              )
+        ).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
+        hasWholeWordMatch = ranges.length > 0;
+      }
+      if (input.wholeWord && !hasWholeWordMatch) continue;
       matches.push({
         path: relativePath,
         lineNumber: Number(lineNumber),

@@ -3,6 +3,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type RefObject } from
 import { m } from "~/i18n/messages";
 import { Spinner } from "~/components/ui/spinner";
 import { parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
+import { detectFilePreviewEncoding } from "@t3tools/shared/filePreview";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { useClientSettings } from "~/hooks/useSettings";
 import { FileSurfaceFailure, FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
@@ -207,9 +208,16 @@ export default function LargeTextViewer(props: {
             return;
           }
           const total = Number(response.headers.get("content-range")?.split("/")[1]);
-          const text = await response.text();
-          rememberFirstScreen(src, text, total <= FIRST_SCREEN_BYTES);
-          paintFirstScreen(text, total <= FIRST_SCREEN_BYTES);
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.length > FIRST_SCREEN_BYTES) return;
+          const complete = total <= FIRST_SCREEN_BYTES;
+          const encoding = detectFilePreviewEncoding(bytes, !complete);
+          if (encoding === null) return;
+          const text = new TextDecoder(encoding, { fatal: true }).decode(bytes, {
+            stream: !complete,
+          });
+          rememberFirstScreen(src, text, complete);
+          paintFirstScreen(text, complete);
         })
         .catch(() => {
           // The worker reports authorization, network and format failures.

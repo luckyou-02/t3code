@@ -1,4 +1,5 @@
 import { csvPreviewDelimiter, parseDelimitedPreview } from "@t3tools/shared/delimitedPreview";
+import { detectFilePreviewEncoding, type FilePreviewEncoding } from "@t3tools/shared/filePreview";
 import {
   LARGE_TEXT_MAX_BYTES,
   LARGE_TEXT_MAX_ROWS,
@@ -16,6 +17,7 @@ let size = 0;
 let delimiter: "," | ";" | "\t" | null = null;
 let complete = false;
 let columns = 1;
+let encoding: FilePreviewEncoding = "utf-8";
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
@@ -40,7 +42,17 @@ async function read(start: number, end: number) {
     if (part.start >= end) break;
     parts.push(part.blob.slice(Math.max(0, start - part.start), end - part.start));
   }
-  return new TextDecoder("utf-8", { fatal: true }).decode(await new Blob(parts).arrayBuffer());
+  const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch (cause) {
+    if (encoding === "utf-8") {
+      const fallback = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+      encoding = "gb18030";
+      return fallback;
+    }
+    throw cause;
+  }
 }
 async function page(index: number) {
   const start = index * PREVIEW_PAGE_ROWS;
@@ -62,6 +74,8 @@ async function page(index: number) {
 }
 async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
   delimiter = input.delimiter;
+  encoding = "utf-8";
+  let utf8Validator: TextDecoder | null = new TextDecoder("utf-8", { fatal: true });
   let response =
     input.sizeBytes === 0
       ? new Response(new Blob([]))
@@ -109,7 +123,12 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
         }
       }
       prefix = new Uint8Array(await new Blob(parts).arrayBuffer());
-      delimiter = csvPreviewDelimiter(new TextDecoder().decode(prefix));
+      const prefixEncoding = detectFilePreviewEncoding(prefix, true) ?? "utf-8";
+      if (prefixEncoding !== "utf-8") {
+        encoding = prefixEncoding;
+        utf8Validator = null;
+      }
+      delimiter = csvPreviewDelimiter(new TextDecoder(prefixEncoding).decode(prefix));
     }
     while (true) {
       const { value, done } = prefix ? { value: prefix, done: false } : await reader.read();
@@ -117,6 +136,14 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       if (done) break;
       if (size + value.length > LARGE_TEXT_MAX_BYTES)
         throw new PreviewError({ code: "text-too-large" });
+      if (utf8Validator !== null) {
+        try {
+          utf8Validator.decode(value, { stream: true });
+        } catch {
+          utf8Validator = null;
+          encoding = "gb18030";
+        }
+      }
       chunks.push({ start: size, blob: new Blob([value]) });
       for (let i = 0; i < value.length; i++) {
         const byte = value[i]!;
@@ -177,6 +204,13 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       }
     }
     if (total > 0 && size !== total) throw new PreviewError({ code: "text-download-incomplete" });
+    if (utf8Validator !== null) {
+      try {
+        utf8Validator.decode();
+      } catch {
+        encoding = "gb18030";
+      }
+    }
     if (size > at(entries - 1)) {
       if (entries > LARGE_TEXT_MAX_ROWS) throw new PreviewError({ code: "text-too-many-rows" });
       set(entries++, size);

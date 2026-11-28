@@ -315,13 +315,13 @@ export function reorderProjects(
     return state;
   }
 
-  const projectOrder = [...currentProjectOrder];
+  const nextVisibleOrder = [...currentProjectOrder];
 
   const removed: string[] = [];
   let draggedBeforeTarget = 0;
-  for (let i = projectOrder.length - 1; i >= 0; i--) {
-    if (draggedSet.has(projectOrder[i]!)) {
-      removed.unshift(projectOrder.splice(i, 1)[0]!);
+  for (let i = nextVisibleOrder.length - 1; i >= 0; i--) {
+    if (draggedSet.has(nextVisibleOrder[i]!)) {
+      removed.unshift(nextVisibleOrder.splice(i, 1)[0]!);
       if (i < originalTargetIndex) {
         draggedBeforeTarget++;
       }
@@ -332,7 +332,37 @@ export function reorderProjects(
   }
 
   const insertIndex = originalTargetIndex - Math.max(0, draggedBeforeTarget - 1);
-  projectOrder.splice(insertIndex, 0, ...removed);
+  nextVisibleOrder.splice(insertIndex, 0, ...removed);
+
+  // Merge the reordered visible keys back into state.projectOrder so unloaded environments
+  // keep their relative slots instead of being erased.
+  const visibleSet = new Set(currentProjectOrder);
+  const seen = new Set<string>();
+  const projectOrder: string[] = [];
+  let visibleIndex = 0;
+  for (const id of state.projectOrder) {
+    if (seen.has(id)) continue;
+    if (!visibleSet.has(id)) {
+      seen.add(id);
+      projectOrder.push(id);
+      continue;
+    }
+    while (visibleIndex < nextVisibleOrder.length) {
+      const nextId = nextVisibleOrder[visibleIndex++]!;
+      if (!seen.has(nextId)) {
+        seen.add(nextId);
+        projectOrder.push(nextId);
+        break;
+      }
+    }
+  }
+  while (visibleIndex < nextVisibleOrder.length) {
+    const nextId = nextVisibleOrder[visibleIndex++]!;
+    if (!seen.has(nextId)) {
+      seen.add(nextId);
+      projectOrder.push(nextId);
+    }
+  }
   return {
     ...state,
     projectOrder,
