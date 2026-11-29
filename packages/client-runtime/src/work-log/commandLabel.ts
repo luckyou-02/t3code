@@ -858,8 +858,13 @@ function windowsShellPayloadProgramName(
   separator: string | null,
   segmentsRemaining: number,
 ): WindowsShellPayload {
-  const parsePayload = (payload: string | undefined): string | null => {
-    if (!payload) return null;
+  const parsePayload = (startIndex: number): string | null => {
+    const firstToken = tokens[startIndex];
+    if (!firstToken) return null;
+    const payload =
+      startIndex + 1 < tokens.length && !/\s/u.test(firstToken)
+        ? `${firstToken} ${serializeShellTokens(tokens.slice(startIndex + 1))}`
+        : firstToken;
     const command =
       remainingCommand && separator ? `${payload} ${separator} ${remainingCommand}` : payload;
     return commandProgramNameInternal(command, depth + 1, "shell", segmentsRemaining);
@@ -869,10 +874,9 @@ function windowsShellPayloadProgramName(
     for (let index = start; index < tokens.length; index += 1) {
       const option = tokens[index]!.toLowerCase();
       if (option !== "/c" && option !== "/k") continue;
-      const payload = tokens[index + 1];
       return {
         matched: true,
-        program: parsePayload(payload),
+        program: parsePayload(index + 1),
       };
     }
     return { matched: false, program: null };
@@ -882,10 +886,9 @@ function windowsShellPayloadProgramName(
     const option = tokens[index]!;
     const parameter = powerShellParameter(option);
     if (parameter === "command") {
-      const payload = tokens[index + 1];
       return {
         matched: true,
-        program: parsePayload(payload),
+        program: parsePayload(index + 1),
       };
     }
     if (parameter === "file") {

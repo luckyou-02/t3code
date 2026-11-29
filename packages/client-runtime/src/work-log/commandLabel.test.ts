@@ -10,6 +10,11 @@ describe("commandProgramName", () => {
     // regression: #9371 a multiline script whose later line re-quotes must still label its first program
     ["/bin/zsh -lc 'git status\nsed -n '\"'1,20p' apps/web/src/components/DiffPanel.tsx\"", "git"],
     ['powershell -NoP -exec bypass -c "git status"', "git"],
+    ["cmd /c env FOO=1 git status", "git"],
+    ["cmd /c bash -lc 'git status'", "git"],
+    ["pwsh -NoProfile -Command Start-Process -FilePath git", "git"],
+    ['powershell -Command "git;pwd" > out.txt', "git"],
+    ['cmd /c "git&&npm test" 2>&1', "git"],
   ])("unwraps shell scripts without executing them: %s", (command, program) => {
     expect(commandProgramName(command)).toBe(program);
   });
