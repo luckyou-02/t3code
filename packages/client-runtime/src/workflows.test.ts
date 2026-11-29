@@ -714,4 +714,25 @@ describe("workflowOneLine", () => {
       "See the issue first",
     );
   });
+
+  it.each([
+    ["See [A [B [C]]](one) and [D [E]](two). Next.", "See A [B [C]] and D [E]."],
+    ["See [A [`x]`]](one).", "See A [x]]."],
+    [String.raw`See [Review \[draft\] \\ notes](one).`, String.raw`See Review [draft] \ notes.`],
+    ["See [Review ![draft](draft.png) notes](one).", "See Review draft notes."],
+    [String.raw`See [Review \![draft]](one).`, "See Review ![draft]."],
+    ["See ![Review [draft](one)](badge).", "See Review draft."],
+    ["See [before ![foo [bar](one)](badge) after](outer).", "See [before foo bar after](outer)."],
+  ])("keeps balanced brackets in the label of %s", (input, expected) => {
+    expect(workflowOneLine(input)).toBe(expected);
+  });
+
+  it.each(["\n", "\r\n", "\r"])("skips a heading before prose with %j line endings", (eol) => {
+    expect(workflowOneLine(`## Report${eol}${eol}Deployment succeeded.`)).toBe(
+      "Deployment succeeded.",
+    );
+    expect(workflowOneLine(`\`\`\`ts${eol}code${eol}\`\`\`${eol}Build passed.`)).toBe(
+      "Build passed.",
+    );
+  });
 });

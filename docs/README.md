@@ -24,6 +24,7 @@
 - [Diagnostics export](./user/telemetry.md)
 - [Local access](./user/remote-access.md)
 - [Outside agents (MCP)](./user/outside-agents.md)
+- [MCP servers and skills](./user/tools.md)
 - [Running in the background](./user/background-service.md)
 - [Updating T3 Code](./user/updating.md)
 - [Triage an issue](./user/triage.md)

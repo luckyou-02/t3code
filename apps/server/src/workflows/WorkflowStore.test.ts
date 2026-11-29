@@ -19,6 +19,7 @@ import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunT
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { KeyValues, layerKeyValues } from "./stepServices.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
 
@@ -827,6 +828,51 @@ it.effect("a run waiting on you is listed however many runs started after it", (
       const listed = new Set((yield* store.runs(undefined)).map((run) => run.run_id));
       assert.isTrue(listed.has("old"));
       assert.isTrue(listed.has("paused"));
+    }),
+  ),
+);
+
+it.effect("store key prefixes match keys whose next character is the highest code point", () =>
+  withStore(
+    Effect.gen(function* () {
+      const keyValues = yield* KeyValues;
+      const maxScalar = String.fromCodePoint(0x10ffff);
+      for (const key of ["case/abc", `case/${maxScalar}tail`, "case0", `${maxScalar}x`]) {
+        yield* keyValues.set(key, "1");
+      }
+      const keys = (prefix: string) =>
+        Effect.map(keyValues.list(prefix), (rows) => rows.map((row) => row.key));
+
+      assert.deepStrictEqual(yield* keys("case/"), ["case/abc", `case/${maxScalar}tail`]);
+      assert.deepStrictEqual(yield* keys(maxScalar), [`${maxScalar}x`]);
+      assert.include(yield* keys(""), `${maxScalar}x`);
+    }).pipe(Effect.provide(layerKeyValues)),
+  ),
+);
+
+it.effect("run key prefixes match keys whose next character is the highest code point", () =>
+  withStore(
+    Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      const maxScalar = String.fromCodePoint(0x10ffff);
+      const keys = ["hook:a", `hook:${maxScalar}tail`, "hook;", `${maxScalar}x`];
+      for (const [index, idempotencyKey] of keys.entries()) {
+        yield* store.runStarted({
+          runId: `r${index}`,
+          workflow: "intake",
+          version: 1,
+          engineTag: "intake@1",
+          idempotencyKey,
+          input: {},
+        });
+      }
+      const matching = (keyPrefix: string) =>
+        Effect.map(store.runsWhere({ workflow: "intake", keyPrefix }), (runs) =>
+          runs.map((run) => run.idempotency_key).toSorted(),
+        );
+
+      assert.deepStrictEqual(yield* matching("hook:"), ["hook:a", `hook:${maxScalar}tail`]);
+      assert.deepStrictEqual(yield* matching(maxScalar), [`${maxScalar}x`]);
     }),
   ),
 );

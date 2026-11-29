@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 
 export interface WorkflowQuestionChoice {
@@ -914,21 +915,89 @@ export function workflowStepTime(ms: number): string {
   return formatDuration(ms);
 }
 
+function stripMarkdownLinks(text: string): string {
+  const scan = markdownLinkDestinationScanner(text);
+  const brackets = /\\[!\\[\]]|!\[|[[\]]/g;
+  const openers: Array<{ index: number; image: boolean; linkGeneration: number }> = [];
+  const matchedOpeners = new Set<number>();
+  const destinationEnds = new Map<number, number>();
+  let linkGeneration = 0;
+  for (let match = brackets.exec(text); match; match = brackets.exec(text)) {
+    if (match[0].endsWith("[") && !match[0].startsWith("\\")) {
+      const image = match[0] === "![";
+      openers.push({ index: match.index, image, linkGeneration });
+      continue;
+    }
+    if (match[0] !== "]") continue;
+    const opener = openers.pop();
+    if (opener === undefined) continue;
+    if (!opener.image && opener.linkGeneration !== linkGeneration) continue;
+    const dest = scan(match.index + 1);
+    if (dest === null) continue;
+    // A link deactivates all earlier link openers, even across image boundaries.
+    if (!opener.image) linkGeneration += 1;
+    matchedOpeners.add(opener.index);
+    destinationEnds.set(match.index, dest.end);
+    brackets.lastIndex = dest.end;
+  }
+  if (matchedOpeners.size === 0) return text;
+
+  let out = "";
+  let cursor = 0;
+  let labelDepth = 0;
+  for (let match = brackets.exec(text); match; match = brackets.exec(text)) {
+    const index = match.index;
+    const end = destinationEnds.get(index);
+    if (matchedOpeners.has(index)) {
+      out += text.slice(cursor, index);
+      cursor = brackets.lastIndex;
+      labelDepth += 1;
+    } else if (end !== undefined) {
+      out += text.slice(cursor, index);
+      cursor = end;
+      brackets.lastIndex = end;
+      labelDepth -= 1;
+    } else if (labelDepth > 0 && match[0].startsWith("\\")) {
+      out += text.slice(cursor, index) + match[0][1];
+      cursor = brackets.lastIndex;
+    }
+  }
+  return out + text.slice(cursor);
+}
+
 /**
  * The first sentence of a reply, as one line of plain text: a heading, list mark, inline code,
  * emphasis or link reads as its words.
  */
 export function workflowOneLine(text: string): string {
+  let fence: string | null = null;
   const line =
     text
-      .split("\n")
+      .split(/\r\n?|\n/)
       .map((candidate) => candidate.trim())
-      .find((candidate) => candidate !== "" && !/^(#|```|\|)/.test(candidate))
+      .find((candidate) => {
+        if (fence !== null) {
+          if (candidate.startsWith(fence) && candidate.slice(fence.length).trim() === "") {
+            fence = null;
+          }
+          return false;
+        }
+        const open = /^(`{3,}|~{3,})/.exec(candidate);
+        if (open !== null) {
+          fence = open[1]!;
+          return false;
+        }
+        return candidate !== "" && !/^(?:#{1,6}(?:\s|$)|\|)/.test(candidate);
+      })
       ?.replace(/^([-*>]|\d+\.)\s+/, "") ?? "";
-  const plain = line
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/(\*\*|__|\*|_)(\S(?:.*?\S)?)\1/g, "$2");
+  const codeSpans: string[] = [];
+  const masked = line.replace(/`([^`]*)`/g, (_, code: string) => {
+    const index = codeSpans.push(code) - 1;
+    return `\0${index}\0`;
+  });
+  const plain = stripMarkdownLinks(masked)
+    .replace(/(\*\*|__|\*|_)(\S(?:.*?\S)?)\1/g, "$2")
+    .replace(/\0(\d+)\0/g, (_, index: string) => codeSpans[Number(index)] ?? "");
   const end = plain.search(/[.!?](\s|$)/);
   return end === -1 ? plain : plain.slice(0, end + 1);
 }

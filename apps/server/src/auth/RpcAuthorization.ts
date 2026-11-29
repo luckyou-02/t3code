@@ -97,6 +97,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetStorageCleanupReport]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
+  [WS_METHODS.toolsList]: AuthOrchestrationReadScope,
   // Names only, so a client that reads threads can open a linked environment's.
   // A linked environment's thread is read as this one's own are.
   [WS_METHODS.serverUpdateSettings]: AuthSettingsWriteScope,
