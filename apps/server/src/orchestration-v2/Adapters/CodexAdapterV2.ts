@@ -1983,13 +1983,50 @@ function redactCodexProtocolValue(value: unknown): unknown {
     }
   }
   return Object.fromEntries(
-    Object.entries(value).map(([key, nested]) => [
+    Object.entries(value).map(([key, nested]) => [key, redactCodexProtocolEntry(key, nested)]),
+  );
+}
+
+function redactCodexProtocolEntry(key: string, value: unknown): unknown {
+  if (isSensitiveCodexProtocolKey(key)) return "[REDACTED]";
+  if (key === "error" && typeof value === "string") return withoutUrls(value);
+  if (isVariableMap(key, value)) {
+    return Object.fromEntries(Object.keys(value).map((name) => [name, "[REDACTED]"]));
+  }
+  if (key === "mcp_servers" && isPlainObject(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([name, server]) => [
+        name,
+        isPlainObject(server) ? redactMcpServer(server) : redactCodexProtocolValue(server),
+      ]),
+    );
+  }
+  if (key.startsWith("mcp_servers.")) {
+    if (isPlainObject(value)) return redactMcpServer(value);
+    const field = key.slice(key.lastIndexOf(".") + 1);
+    if (field === "url" || field === "command" || field === "args") {
+      return redactMcpServer({ [field]: value })[field];
+    }
+  }
+  return redactCodexProtocolValue(value);
+}
+
+// Codex quotes an MCP server's URL in its startup errors, and `${NAME}` may have put a key in it.
+const withoutUrls = (text: string) => text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, "<url>");
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// A command, URL or argument can carry a key expanded from `${NAME}`, so only the shape is logged.
+function redactMcpServer(server: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(server).map(([key, nested]) => [
       key,
-      isSensitiveCodexProtocolKey(key)
+      key === "url" || key === "command"
         ? "[REDACTED]"
-        : isVariableMap(key, nested)
-          ? Object.fromEntries(Object.keys(nested).map((name) => [name, "[REDACTED]"]))
-          : redactCodexProtocolValue(nested),
+        : key === "args" && Array.isArray(nested)
+          ? nested.map(() => "[REDACTED]")
+          : redactCodexProtocolEntry(key, nested),
     ]),
   );
 }
@@ -5554,7 +5591,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               mcpStartupFailures.get(payload.threadId) ?? new Map<string, CodexMcpStartupFailure>();
             if (payload.status === "failed") {
               failures.set(payload.name, {
-                message: payload.error?.trim() || `MCP server ${payload.name} failed to start.`,
+                message:
+                  withoutUrls(payload.error?.trim() ?? "") ||
+                  `MCP server ${payload.name} failed to start.`,
                 signIn: codexMcpStartupNeedsSignIn(payload),
               });
               mcpStartupFailures.set(payload.threadId, failures);

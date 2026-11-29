@@ -448,6 +448,80 @@ describe("CodexAdapterV2 native protocol logging", () => {
   );
 });
 
+describe("CodexAdapterV2 native protocol logging of MCP servers", () => {
+  it.effect("logs a user MCP server's shape without the values a reference expanded into", () =>
+    Effect.gen(function* () {
+      const writes: Array<unknown> = [];
+      const logger: ProviderEventLoggers.EventNdjsonLogger = {
+        filePath: "/tmp/events.log",
+        write: (event) =>
+          Effect.sync(() => {
+            writes.push(event);
+          }),
+        close: () => Effect.void,
+      };
+      const protocolLogger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+        nativeEventLogger: logger,
+        providerSessionId: ProviderSessionId.make("provider-session-mcp"),
+      });
+      assert.notEqual(protocolLogger, undefined);
+      if (protocolLogger === undefined) return;
+      const secret = "expanded-secret-value";
+
+      yield* protocolLogger({
+        direction: "outgoing",
+        stage: "decoded",
+        payload: {
+          id: 1,
+          method: "thread/start",
+          params: {
+            config: {
+              "mcp_servers.tracker": {
+                url: `https://tracker.example/mcp?key=${secret}`,
+                http_headers: { "X-Org": "acme" },
+              },
+              "mcp_servers.local": {
+                command: `/opt/${secret}/tracker-mcp`,
+                args: ["--token", secret],
+              },
+            },
+          },
+        },
+      });
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: {
+          id: 2,
+          result: {
+            config: { mcp_servers: { tracker: { url: `https://tracker.example/${secret}` } } },
+          },
+        },
+      });
+
+      yield* protocolLogger({
+        direction: "incoming",
+        stage: "decoded",
+        payload: {
+          method: "mcpServer/startupStatus/updated",
+          params: {
+            threadId: "native-1",
+            name: "tracker",
+            status: "failed",
+            error: `connection refused: https://tracker.example/mcp?key=${secret}`,
+          },
+        },
+      });
+
+      const logged = JSON.stringify(writes);
+      assert.notInclude(logged, secret);
+      assert.include(logged, "mcp_servers.tracker");
+      assert.include(logged, "mcp_servers.local");
+      assert.include(logged, "connection refused: <url>");
+    }),
+  );
+});
+
 describe("CodexAdapterV2 rollback mapping", () => {
   it.effect("derives native rollback count from durable provider turns", () =>
     Effect.gen(function* () {
@@ -4384,7 +4458,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             status("computer-use", "failed"),
             status("flaky", "ready"),
             status("flaky", "failed"),
-            status("other", "failed", "boom"),
+            status("other", "failed", "connection refused: https://tracker.example/mcp?key=s3cret"),
             ...second.slice(5, 7).map((entry) => withReplayRequestId(entry, 4)),
             completed("repeat-turn-2"),
           ],
@@ -4419,6 +4493,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         "mcp-startup-repeat-run-2: MCP server flaky failed to start",
         "mcp-startup-repeat-run-2: MCP server other failed to start",
       ]);
+      const otherNotice = harness.events.flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "system_notice" &&
+        event.turnItem.title === "MCP server other failed to start"
+          ? [event.turnItem.message]
+          : [],
+      );
+      assert.deepEqual(otherNotice, ["connection refused: <url>"]);
     }).pipe(
       Effect.scoped,
       Effect.provide(
