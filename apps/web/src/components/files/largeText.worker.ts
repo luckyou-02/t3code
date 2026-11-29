@@ -18,6 +18,16 @@ let delimiter: "," | ";" | "\t" | null = null;
 let complete = false;
 let columns = 1;
 let encoding: FilePreviewEncoding = "utf-8";
+// Bytes read so far can be valid UTF-8 and GB18030 alike, so pages sent before later bytes rule
+// UTF-8 out showed the wrong text; they are sent again once the encoding changes.
+const pagesSentAsUtf8 = new Set<number>();
+function switchToGb18030() {
+  if (encoding !== "utf-8") return;
+  encoding = "gb18030";
+  const stale = [...pagesSentAsUtf8];
+  pagesSentAsUtf8.clear();
+  for (const index of stale) void page(index).catch(() => undefined);
+}
 function reply(value: TextPreviewResult) {
   self.postMessage(value, { transfer: [] });
 }
@@ -43,13 +53,14 @@ async function read(start: number, end: number) {
     parts.push(part.blob.slice(Math.max(0, start - part.start), end - part.start));
   }
   const bytes = new Uint8Array(await new Blob(parts).arrayBuffer());
+  const decodedAs = encoding;
   try {
-    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    return { text: new TextDecoder(decodedAs, { fatal: true }).decode(bytes), decodedAs };
   } catch (cause) {
-    if (encoding === "utf-8") {
-      const fallback = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
-      encoding = "gb18030";
-      return fallback;
+    if (decodedAs === "utf-8") {
+      const text = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+      switchToGb18030();
+      return { text, decodedAs: "gb18030" as const };
     }
     throw cause;
   }
@@ -58,7 +69,9 @@ async function page(index: number) {
   const start = index * PREVIEW_PAGE_ROWS;
   const end = Math.min(entries - 1, start + PREVIEW_PAGE_ROWS);
   if (start >= end) return;
-  const text = await read(at(start), at(end));
+  const { text, decodedAs } = await read(at(start), at(end));
+  // The stream can rule UTF-8 out while this page was decoded; it then reads again.
+  if (decodedAs !== encoding) return page(index);
   const rows = delimiter
     ? parseDelimitedPreview(text, delimiter, {
         maxRows: PREVIEW_PAGE_ROWS,
@@ -71,10 +84,13 @@ async function page(index: number) {
         .split(/\r\n|\n|\r/)
         .map((line) => [line]);
   reply({ type: "page", index, rows });
+  if (decodedAs === "utf-8") pagesSentAsUtf8.add(index);
+  else pagesSentAsUtf8.delete(index);
 }
 async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
   delimiter = input.delimiter;
   encoding = "utf-8";
+  pagesSentAsUtf8.clear();
   let utf8Validator: TextDecoder | null = new TextDecoder("utf-8", { fatal: true });
   let response =
     input.sizeBytes === 0
@@ -141,7 +157,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
           utf8Validator.decode(value, { stream: true });
         } catch {
           utf8Validator = null;
-          encoding = "gb18030";
+          switchToGb18030();
         }
       }
       chunks.push({ start: size, blob: new Blob([value]) });
@@ -208,7 +224,7 @@ async function open(input: Extract<TextPreviewRequest, { type: "open" }>) {
       try {
         utf8Validator.decode();
       } catch {
-        encoding = "gb18030";
+        switchToGb18030();
       }
     }
     if (size > at(entries - 1)) {
@@ -231,7 +247,7 @@ self.addEventListener("message", (event: MessageEvent<TextPreviewRequest>) => {
       : input.type === "page"
         ? page(input.index)
         : complete
-          ? read(0, size).then((text) => reply({ type: "copy", text }))
+          ? read(0, size).then(({ text }) => reply({ type: "copy", text }))
           : Promise.reject(new PreviewError({ code: "text-copy-before-loaded" }))
   ).catch((cause: unknown) =>
     reply({

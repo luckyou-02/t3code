@@ -9655,7 +9655,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.andThen(
                   keptNativeTurnId === null
                     ? revertCodexThreadFromKnownTurns(client, threadId, nativeTurnIds)
-                    : revertCodexThreadAfterTurn(client, threadId, keptNativeTurnId, numTurns),
+                    : revertCodexThreadAfterTurn(client, threadId, keptNativeTurnId, nativeTurnIds),
                 ),
               );
               turnTokenUsageByThread.delete(threadId);

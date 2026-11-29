@@ -1326,7 +1326,7 @@ const runReplaySession = Effect.fn("record-codex-app-server-replay-fixture.runRe
       const keptTurnId = turnIds.at(-1 - numTurns);
       yield* keptTurnId === undefined
         ? revertCodexThread(client, threadId, numTurns)
-        : revertCodexThreadAfterTurn(client, threadId, keptTurnId, numTurns);
+        : revertCodexThreadAfterTurn(client, threadId, keptTurnId, turnIds.slice(-numTurns));
       turnIdsByThread.set(threadId, turnIds.slice(0, Math.max(turnIds.length - numTurns, 0)));
     });
 

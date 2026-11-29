@@ -13909,7 +13909,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (command.expectedBackgroundTaskIds !== undefined) {
         const expectedSet = new Set(command.expectedBackgroundTaskIds);
-        const currentTaskIds = pendingBackgroundWork.map((task) => task.taskId);
+        // The client lists PR watches too, and this stop clears them along with the rest.
+        const currentTaskIds = derivePendingBackgroundWork({
+          latestRun,
+          providerThreads: projection.providerThreads,
+          turnItems: projection.turnItems,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+          runs: projection.runs,
+          pullRequests: projection.thread.pullRequests,
+        }).map((task) => task.taskId);
         if (
           currentTaskIds.length === 0 ||
           !currentTaskIds.some((id) => expectedSet.has(id)) ||

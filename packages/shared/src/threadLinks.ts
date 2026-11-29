@@ -223,7 +223,11 @@ function splitMarkdownFences(
     const lineEnd = newlineIndex === -1 ? markdown.length : newlineIndex + 1;
     const rawLine = markdown.slice(offset, newlineIndex === -1 ? markdown.length : newlineIndex);
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const parsed = parseLineContainers(line, containerStack);
+    // Markdown parsers drop a leading byte order mark, so a fence can open right after one.
+    const parsed = parseLineContainers(
+      offset === 0 && line.startsWith("\uFEFF") ? line.slice(1) : line,
+      containerStack,
+    );
 
     if (openFence !== null) {
       const exitsContainer = parsed.isBlank

@@ -28,6 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as EventStore from "./EventStore.ts";
 import * as TestClock from "effect/testing/TestClock";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2454,6 +2455,31 @@ it.effect(
         [childTask.id],
       );
     }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("stops a thread whose only background work is a pull request watch", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:stop-expected-watch");
+    yield* createWatchingThread(threadId, 7);
+    // The id the client lists for this watch beside the rest of the thread's background work.
+    const [watchTask] = derivePendingBackgroundWork({
+      latestRun: undefined,
+      providerThreads: [],
+      turnItems: [],
+      pullRequests: (yield* orchestrator.getThreadProjection(threadId)).thread.pullRequests,
+    });
+    assert.isDefined(watchTask);
+
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop-expected-watch"),
+      threadId,
+      expectedBackgroundTaskIds: [watchTask!.taskId],
+    });
+
+    assert.deepEqual((yield* threadState(threadId)).watched, []);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(

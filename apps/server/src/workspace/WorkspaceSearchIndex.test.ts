@@ -363,6 +363,9 @@ it.live("answers content searches with git grep while a slow content index build
       .mockReturnValueOnce({ ok: true, value: noPcreFinder })
       .mockReturnValueOnce({ ok: true, value: noPcreFinder })
       .mockReturnValueOnce({ ok: true, value: noPcreFinder })
+      .mockReturnValueOnce({ ok: true, value: noPcreFinder })
+      .mockReturnValueOnce({ ok: true, value: noPcreFinder })
+      .mockReturnValueOnce({ ok: true, value: noPcreFinder })
       .mockReturnValueOnce({ ok: true, value: noPcreFinder });
 
     const searchIndex = yield* WorkspaceSearchIndex.make(cwd, "content");
@@ -508,6 +511,68 @@ it.live("answers content searches with git grep while a slow content index build
         (match) => match.matchRanges,
       ),
     ).toEqual([[{ start: 6, end: 12 }]]);
+    // Ranges as a given git version reports them; the matching lines still come from git.
+    const gitWithRanges = (version: string, rangesStdout: string) =>
+      WorkspaceSearchIndex.make(cwd, "content").pipe(
+        Effect.provideService(
+          VcsProcess.VcsProcess,
+          VcsProcess.VcsProcess.of({
+            run: (input) =>
+              input.args.includes("--version") || input.args.includes("-o")
+                ? Effect.succeed({
+                    exitCode: ChildProcessSpawner.ExitCode(0),
+                    stdout: input.args.includes("-o") ? rangesStdout : `git version ${version}\n`,
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  })
+                : vcsProcess.run(input),
+          }),
+        ),
+      );
+    const rangesOf = (index: WorkspaceSearchIndex.WorkspaceSearchIndex["Service"], query: string) =>
+      index
+        .searchContents({
+          query,
+          limit: 10,
+          caseSensitive: false,
+          wholeWord: false,
+          useRegex: true,
+        })
+        .pipe(Effect.map((result) => result.matches.map((match) => match.matchRanges)));
+    // Git 2.55+ places each match: the text between two matches can repeat a match's text.
+    yield* fileSystem.writeFileString(path.join(cwd, "src/tags.ts"), "tag ok tagBAD tag ok\n");
+    const currentGit = yield* gitWithRanges(
+      "2.55.0.windows.1",
+      "src/tags.ts\u00001\u00001\u0000tag\nsrc/tags.ts\u00001\u000015\u0000tag\n",
+    );
+    expect(yield* rangesOf(currentGit, "tag(?= ok)")).toEqual([
+      [
+        { start: 0, end: 3 },
+        { start: 14, end: 17 },
+      ],
+    ]);
+    yield* fileSystem.remove(path.join(cwd, "src/tags.ts"));
+    // A byte order mark counts toward git's byte columns.
+    yield* fileSystem.writeFileString(path.join(cwd, "src/bom.ts"), "\uFEFFaaaa ok\n");
+    const bomGit = yield* gitWithRanges("2.55.0", "src/bom.ts\u00001\u00005\u0000aaa\n");
+    expect(yield* rangesOf(bomGit, "aaa(?= ok)")).toEqual([[{ start: 2, end: 5 }]]);
+    yield* fileSystem.remove(path.join(cwd, "src/bom.ts"));
+    // Older git reports a wrong column for each match after the first (3, 5, 6, 7 here).
+    yield* fileSystem.writeFileString(path.join(cwd, "src/runs.ts"), "xxaaaa\n");
+    const olderGit = yield* gitWithRanges(
+      "2.54.0",
+      ["3", "5", "6", "7"].map((column) => `src/runs.ts\u00001\u0000${column}\u0000a\n`).join(""),
+    );
+    expect(yield* rangesOf(olderGit, "a(?=a*$)")).toEqual([
+      [
+        { start: 2, end: 3 },
+        { start: 3, end: 4 },
+        { start: 4, end: 5 },
+        { start: 5, end: 6 },
+      ],
+    ]);
+    yield* fileSystem.remove(path.join(cwd, "src/runs.ts"));
     yield* fileSystem.writeFile(
       path.join(cwd, "src/latin1.ts"),
       new Uint8Array([...Buffer.from("caf"), 0xe9, ...Buffer.from(" needle needle\n")]),

@@ -325,27 +325,48 @@ function escapeRegExp(input: string): string {
   return input.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 }
 
-// Git before 2.55 reports wrong `--column` values for every match after a line's first, so
-// later matches are found by their text, searching on from the end of the previous one.
+// Git before 2.55 reports wrong `--column` values for every match after a line's first, so there
+// later matches are found by their text, searching on from the end of the previous one. Newer Git
+// places each match itself: text between two matches can repeat a match's text.
 function locateRegexMatches(
   line: string,
-  matches: { readonly column: number; readonly texts: ReadonlyArray<string> } | undefined,
+  matches: ReadonlyArray<{ readonly column: number; readonly text: string }> | undefined,
+  everyColumnReliable: boolean,
 ): Array<{ readonly start: number; readonly end: number }> {
   if (!matches) return [];
   const lineBytes = Buffer.from(line);
-  const toStringIndex = (byteOffset: number) => lineBytes.subarray(0, byteOffset).toString().length;
+  // Columns only grow, so each converts from the last one instead of from the line start. A
+  // streaming decoder holds back a split character, so an index can only land early.
+  // `ignoreBOM` keeps a leading byte order mark, which the byte columns count.
+  let decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  let decodedBytes = 0;
+  let decodedLength = 0;
+  const toStringIndex = (byteOffset: number) => {
+    if (byteOffset < decodedBytes) {
+      decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      decodedBytes = 0;
+      decodedLength = 0;
+    }
+    decodedLength += decoder.decode(lineBytes.subarray(decodedBytes, byteOffset), {
+      stream: true,
+    }).length;
+    decodedBytes = byteOffset;
+    return decodedLength;
+  };
   const ranges: Array<{ readonly start: number; readonly end: number }> = [];
-  // The column counts the file's bytes; invalid UTF-8 decodes to U+FFFD, never fewer bytes, so the
-  // column can only land early and the first match is found by its text from there too.
-  const firstStart = toStringIndex(matches.column - 1);
-  for (const text of matches.texts) {
-    const start = line.indexOf(text, ranges.length > 0 ? ranges.at(-1)!.end : firstStart);
+  for (const { column, text } of matches) {
+    const previousEnd = ranges.at(-1)?.end;
+    // Columns count the file's bytes; invalid UTF-8 decodes to U+FFFD, never fewer bytes, so a
+    // column can only land early and its match is found by its text from there.
+    const hinted =
+      previousEnd !== undefined && !everyColumnReliable ? previousEnd : toStringIndex(column - 1);
+    const start = line.indexOf(text, Math.max(hinted, previousEnd ?? 0));
     if (start >= 0) {
       ranges.push({ start, end: start + text.length });
-    } else if (ranges.length === 0) {
+    } else if (previousEnd === undefined) {
       // Git outside a UTF-8 locale can match part of a character, whose bytes decode to U+FFFD.
-      const endByte = matches.column - 1 + Buffer.byteLength(text);
-      ranges.push({ start: firstStart, end: toStringIndex(endByte) });
+      const endByte = column - 1 + Buffer.byteLength(text);
+      ranges.push({ start: hinted, end: toStringIndex(endByte) });
     } else {
       break;
     }
@@ -742,6 +763,25 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return !contentIndexPending;
   });
 
+  const gitReportsEveryColumn = yield* Effect.cached(
+    vcsProcess
+      .run({
+        operation: "WorkspaceSearchIndex.gitVersion",
+        command: "git",
+        args: ["--version"],
+        cwd,
+        allowNonZeroExit: true,
+        timeoutMs: 10_000,
+      })
+      .pipe(
+        Effect.map((result) => {
+          const [, major = "0", minor = "0"] = /(\d+)\.(\d+)/.exec(result.stdout) ?? [];
+          return Number(major) > 2 || (Number(major) === 2 && Number(minor) >= 55);
+        }),
+        Effect.orElseSucceed(() => false),
+      ),
+  );
+
   const runGitGrep = Effect.fn("WorkspaceSearchIndex.runGitGrep")(function* (
     pattern: string,
     options: {
@@ -829,12 +869,17 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     if (Option.isNone(result) || result.value.exitCode > 1) return Option.none();
 
-    // Per line: the first match's byte column and every match's text, in order.
-    const regexMatches = new Map<string, { readonly column: number; readonly texts: string[] }>();
+    // Per line: every match's byte column and text, in order.
+    const regexMatches = new Map<
+      string,
+      Array<{ readonly column: number; readonly text: string }>
+    >();
     let rangesTruncated = false;
+    let everyColumnReliable = false;
     if (regexMode) {
       // Ranges come from git too: running the user's pattern in JS could backtrack without bound.
       const ranges = yield* runGitGrep(input.query, { ...options, regexMode, onlyMatching: true });
+      everyColumnReliable = yield* gitReportsEveryColumn;
       // Without ranges, whole-word filtering would drop every hit and report no matches.
       if (Option.isNone(ranges) || ranges.value.exitCode > 1) return Option.none();
       rangesTruncated = ranges.value.stdoutTruncated;
@@ -852,8 +897,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           ];
           const key = `${relativePath}\0${lineNumber}`;
           const lineMatches = regexMatches.get(key);
-          if (lineMatches) lineMatches.texts.push(text);
-          else regexMatches.set(key, { column: Number(column), texts: [text] });
+          const match = { column: Number(column), text };
+          if (lineMatches) lineMatches.push(match);
+          else regexMatches.set(key, [match]);
         }
       }
     }
@@ -898,8 +944,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
                 end: match.index + match[0].length,
               }))
             : // A match can take in the `\r` of a CRLF line, which `line` leaves out.
-              locateRegexMatches(rawLine, regexMatches.get(key)).flatMap(({ start, end }) =>
-                start < line.length ? [{ start, end: Math.min(end, line.length) }] : [],
+              locateRegexMatches(rawLine, regexMatches.get(key), everyColumnReliable).flatMap(
+                ({ start, end }) =>
+                  start < line.length ? [{ start, end: Math.min(end, line.length) }] : [],
               )
         ).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
         hasWholeWordMatch = ranges.length > 0;

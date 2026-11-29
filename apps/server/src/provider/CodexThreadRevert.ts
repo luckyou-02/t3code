@@ -46,16 +46,25 @@ export const revertCodexThread = Effect.fn("revertCodexThread")(function* (
     : yield* client.request("thread/revert", { threadId, beforeTurnId });
 });
 
+const unrecordedTurnError = (threadId: string) =>
+  CodexErrors.CodexAppServerRequestError.internalError(
+    `Codex thread ${threadId} has turns T3 did not record among the ones to remove; rolling back would remove them too.`,
+    undefined,
+    { method: "thread/turns/list", operation: "decode-payload" },
+  );
+
 /**
- * Reverts every turn newer than `keptTurnId` in the live thread. Unlike a turn count, this is
- * safe to retry: once the kept turn is the newest, nothing more is reverted.
+ * Reverts every turn newer than `keptTurnId`, safe to retry once the kept turn is newest. Each
+ * removed turn must be one of `revertedTurnIds`: any other came from elsewhere (the Codex CLI on
+ * the same thread), so the revert is refused rather than removing it silently.
  */
 export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn")(function* (
   client: CodexRevertClient,
   threadId: string,
   keptTurnId: string,
-  expectedRevertedTurns: number,
+  revertedTurnIds: ReadonlyArray<string>,
 ) {
+  const reverted = new Set(revertedTurnIds);
   let oldestRevertedTurnId: string | undefined;
   let cursor: string | null = null;
   const visited = new Set<string | null>();
@@ -67,7 +76,7 @@ export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn"
     const page: CodexSchema.V2ThreadTurnsListResponse = yield* client.request("thread/turns/list", {
       threadId,
       cursor,
-      limit: Math.min(expectedRevertedTurns + 1, 100),
+      limit: Math.min(reverted.size + 1, 100),
       sortDirection: "desc",
       itemsView: "summary",
     });
@@ -80,6 +89,7 @@ export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn"
               beforeTurnId: oldestRevertedTurnId,
             });
       }
+      if (!reverted.has(turn.id)) return yield* unrecordedTurnError(threadId);
       oldestRevertedTurnId = turn.id;
     }
     cursor = page.nextCursor ?? null;
@@ -93,11 +103,15 @@ export const revertCodexThreadAfterTurn = Effect.fn("revertCodexThreadAfterTurn"
   }
 });
 
-/** Rewind from the oldest recorded T3 turn still present in Codex's history. */
+/**
+ * Rewind from the oldest recorded T3 turn still present in Codex's history. A turn newer than a
+ * recorded one would be removed with it, so one T3 did not record refuses the revert.
+ */
 export const revertCodexThreadFromKnownTurns = Effect.fn("revertCodexThreadFromKnownTurns")(
   function* (client: CodexRevertClient, threadId: string, nativeTurnIds: ReadonlyArray<string>) {
     const remaining = new Set(nativeTurnIds);
     let beforeTurnId: string | undefined;
+    let sawUnrecordedTurn = false;
     let cursor: string | null = null;
     const visited = new Set<string | null>();
     while (remaining.size > 0) {
@@ -114,7 +128,13 @@ export const revertCodexThreadFromKnownTurns = Effect.fn("revertCodexThreadFromK
         },
       );
       for (const turn of page.data) {
-        if (remaining.delete(turn.id)) beforeTurnId = turn.id;
+        if (remaining.size === 0) break;
+        if (!remaining.delete(turn.id)) {
+          sawUnrecordedTurn = true;
+          continue;
+        }
+        if (sawUnrecordedTurn) return yield* unrecordedTurnError(threadId);
+        beforeTurnId = turn.id;
       }
       cursor = page.nextCursor ?? null;
       if (cursor === null) break;

@@ -96,7 +96,10 @@ it.effect("rejects repeated cursors instead of looping or reverting incomplete h
 it.effect("reverts from the turn just newer than the kept turn across pages", () =>
   Effect.gen(function* () {
     const client = yield* CodexClient.CodexAppServerClient;
-    const result = yield* revertCodexThreadAfterTurn(client, "thread", "kept", 1).pipe(Effect.flip);
+    const result = yield* revertCodexThreadAfterTurn(client, "thread", "kept", [
+      "newest",
+      "middle",
+    ]).pipe(Effect.flip);
     assert.equal(result.message, "boundary reached");
   }).pipe(
     Effect.provide(
@@ -106,14 +109,14 @@ it.effect("reverts from the turn just newer than the kept turn across pages", ()
         version: "test",
         scenario: "revert-after-turn-pages",
         entries: [
-          ...page(1, null, 2, ["newest", "unrecorded"], "older"),
-          ...page(2, "older", 2, ["kept", "oldest"], null),
+          ...page(1, null, 3, ["newest", "middle"], "older"),
+          ...page(2, "older", 3, ["kept", "oldest"], null),
           {
             type: "expect_outbound",
             frame: {
               id: 3,
               method: "thread/revert",
-              params: { threadId: "thread", beforeTurnId: "unrecorded" },
+              params: { threadId: "thread", beforeTurnId: "middle" },
             },
           },
           {
@@ -129,7 +132,10 @@ it.effect("reverts from the turn just newer than the kept turn across pages", ()
 it.effect("fails instead of reverting when the kept turn is not in the thread", () =>
   Effect.gen(function* () {
     const client = yield* CodexClient.CodexAppServerClient;
-    const result = yield* revertCodexThreadAfterTurn(client, "thread", "kept", 1).pipe(Effect.flip);
+    const result = yield* revertCodexThreadAfterTurn(client, "thread", "kept", [
+      "newest",
+      "older",
+    ]).pipe(Effect.flip);
     assert.equal(result.message, "Turn kept is not in Codex thread thread.");
   }).pipe(
     Effect.provide(
@@ -138,7 +144,54 @@ it.effect("fails instead of reverting when the kept turn is not in the thread", 
         protocol: "codex.app-server",
         version: "test",
         scenario: "revert-after-missing-turn",
-        entries: page(1, null, 2, ["newest", "older"], null),
+        entries: page(1, null, 3, ["newest", "older"], null),
+      }),
+    ),
+  ),
+);
+
+it.effect("refuses to revert a turn made outside T3 between the kept and reverted turns", () =>
+  Effect.gen(function* () {
+    const client = yield* CodexClient.CodexAppServerClient;
+    const result = yield* revertCodexThreadAfterTurn(client, "thread", "kept", ["t3-turn"]).pipe(
+      Effect.flip,
+    );
+    assert.equal(
+      result.message,
+      "Codex thread thread has turns T3 did not record among the ones to remove; rolling back would remove them too.",
+    );
+  }).pipe(
+    Effect.provide(
+      CodexReplay.layerReplay({
+        provider: "codex",
+        protocol: "codex.app-server",
+        version: "test",
+        scenario: "revert-after-foreign-turn",
+        // No thread/revert follows: the replay fails on any request it does not expect.
+        entries: page(1, null, 2, ["t3-turn", "cli-turn"], "older"),
+      }),
+    ),
+  ),
+);
+
+it.effect("refuses to rewind to the start past a turn made outside T3", () =>
+  Effect.gen(function* () {
+    const client = yield* CodexClient.CodexAppServerClient;
+    const result = yield* revertCodexThreadFromKnownTurns(client, "thread", ["t3-a", "t3-b"]).pipe(
+      Effect.flip,
+    );
+    assert.equal(
+      result.message,
+      "Codex thread thread has turns T3 did not record among the ones to remove; rolling back would remove them too.",
+    );
+  }).pipe(
+    Effect.provide(
+      CodexReplay.layerReplay({
+        provider: "codex",
+        protocol: "codex.app-server",
+        version: "test",
+        scenario: "revert-known-turns-foreign",
+        entries: page(1, null, 100, ["t3-b", "cli-turn", "t3-a"], null),
       }),
     ),
   ),
